@@ -90,6 +90,8 @@ var jaCatalog = map[string]string{
 	"status.poolEmpty":   "(空)",
 	"status.accountLine": "  %s %s  期限 %s%s",
 	"status.poolDir":     "プールのディレクトリ: %s",
+	"status.selectionMismatch": "ヒント: ags は %s に keyring を %s (%s) に書き換えましたが、" +
+		"現在の keyring は %s です。%s を使うには ags use %s を実行して agy を再起動してください",
 
 	// ---- drop ----
 	"drop.usage":   "使い方: ags drop <名前>",
@@ -238,7 +240,6 @@ var jaCatalog = map[string]string{
 	"serve.daoPoolEmpty":     "プールが空です。先に ags login <名前> か ags add <名前> を実行してください",
 	"serve.daoFirstFail":     "初回に利用可能なアカウントがありません: %v",
 	"serve.daoNone":          "利用可能なアカウントがありません: %v",
-	"serve.daoStateFail":     "選択状態の保存に失敗しました: %v",
 	"probe.tempFail":         "ログファイルの作成に失敗しました: %w",
 	"probe.dirFail":          "ログディレクトリの作成に失敗しました: %w",
 	"probe.openFail":         "ログを開けませんでした: %w",

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -15,8 +14,9 @@ import (
 	"github.com/kylesean/ags/internal/pool"
 )
 
-// daemonState 是 daemon 每次切换落盘的选中快照，供 status 拉取查证。
-// 用户不看 daemon 终端时，跑一遍 status 即可知道是否要重启。
+// daemonState 是 ags 最近一次成功写入 keyring 的身份快照，供 status 与
+// 实时 keyring 身份对照。写入方是 syncKeyringAccount（use / tui / daemon
+// 共用），因此它代表「ags 上次把 keyring 写成了谁」，而不是「daemon 现在想选谁」。
 type daemonState struct {
 	Name  string    `json:"name"`
 	Email string    `json:"email"`
@@ -71,17 +71,41 @@ func readDaemonState(path string) (*daemonState, error) {
 	return &st, nil
 }
 
-// pendingRestartHint 比对 keyring 当前身份与 daemon 选中：不一致返回提示行，
-// 一致或无状态返回空串（纯函数，供 status 与单测）。
+// pendingRestartHint 比对 keyring 当前身份与 ags 最近一次写入的身份：
+// 不一致返回提示行，一致、无状态或读不到 keyring 时返回空串（纯函数，供 status 与单测）。
+//
+// 这里刻意只陈述事实（谁、何时、当前是谁），不假设哪一侧「更新」。
+// 快照只代表「ags 上次把 keyring 写成了谁」，而 keyring 之后还可能被
+// agy 重新登录、ags use、ags tui 改走 —— 单向假设「keyring 落后」会把
+// 已经换过的身份误报成旧身份，给出反向的重启建议。
 func pendingRestartHint(curEmail string, st *daemonState) string {
-	if st == nil || st.Email == "" {
+	if st == nil || st.Email == "" || curEmail == "" {
 		return ""
 	}
-	if strings.EqualFold(strings.TrimSpace(curEmail), strings.TrimSpace(st.Email)) && curEmail != "" {
+	if strings.EqualFold(strings.TrimSpace(curEmail), strings.TrimSpace(st.Email)) {
 		return ""
 	}
-	return fmt.Sprintf("提示: daemon 已选中 %s (%s)，keyring 仍是旧身份，请重启 agy 生效（/resume 恢复）",
-		st.Name, st.Email)
+	return i18n.Trf("status.selectionMismatch",
+		formatSelectionTime(st.At), st.Name, st.Email, curEmail, st.Name, st.Name)
+}
+
+// formatSelectionTime 把快照时间打成用户本地时间。
+// 零值用破折号占位，避免把 0001-01-01 这种明显错误的时间印到终端上。
+func formatSelectionTime(at time.Time) string {
+	if at.IsZero() {
+		return "—"
+	}
+	return at.Local().Format("2006-01-02 15:04")
+}
+
+// recordSelection 在成功改写 keyring 后刷新「ags 上次写入的身份」快照。
+// 所有写 keyring 的路径（use / tui / daemon）都必须调用它，否则 status
+// 会拿过期快照去比对实时 keyring，输出自相矛盾的提示。
+//
+// 尽力而为：快照坏了顶多让提示失真，不该让一次已经成功的切换失败，
+// 也不该让 tui / daemon 因缓存目录不可写而退出。
+func recordSelection(name, email string) {
+	_ = writeDaemonState(defaultDaemonStatePath(), name, email)
 }
 
 // cmdDaemon 前台常驻的轻量本体：定期轮询额度 → keyring 写健康号。
@@ -156,9 +180,6 @@ func daemonSyncOnce(ctx context.Context, sel *pool.Selector, lg *log.Logger) (bo
 	}
 	if err := syncKeyringAccount(accountSwitch{name: best.Name, email: best.Email}); err != nil {
 		return false, err
-	}
-	if err := writeDaemonState(defaultDaemonStatePath(), best.Name, best.Email); err != nil {
-		lg.Printf("%s", i18n.Trf("serve.daoStateFail", err))
 	}
 	lg.Printf("%s", i18n.Trf("serve.switched", best.Name, best.Email))
 	return true, nil

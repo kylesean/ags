@@ -89,6 +89,8 @@ var zhCatalog = map[string]string{
 	"status.poolEmpty":   "(空)",
 	"status.accountLine": "  %s %s  过期 %s%s",
 	"status.poolDir":     "池目录: %s",
+	"status.selectionMismatch": "提示: ags 于 %s 把 keyring 写为 %s (%s)，当前 keyring 是 %s；" +
+		"要用 %s 请执行 ags use %s 并重启 agy",
 
 	// ---- drop ----
 	"drop.usage":   "用法: ags drop <name>",
@@ -237,7 +239,6 @@ var zhCatalog = map[string]string{
 	"serve.daoPoolEmpty":     "账号池为空，先 ags login <name> 或 ags add <name>",
 	"serve.daoFirstFail":     "首轮无可用账号: %v",
 	"serve.daoNone":          "暂无可用账号: %v",
-	"serve.daoStateFail":     "落盘选中状态失败: %v",
 	"probe.tempFail":         "建日志文件失败: %w",
 	"probe.dirFail":          "创建日志目录失败: %w",
 	"probe.openFail":         "打开日志失败: %w",

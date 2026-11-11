@@ -90,6 +90,8 @@ Run "<command> -h" for each command's flags.
 	"status.poolEmpty":   "(empty)",
 	"status.accountLine": "  %s %s  expires %s%s",
 	"status.poolDir":     "pool directory: %s",
+	"status.selectionMismatch": "note: at %s ags wrote %s (%s) into the keyring; " +
+		"the keyring now holds %s. To use %s, run ags use %s and restart agy",
 
 	// ---- drop ----
 	"drop.usage":   "usage: ags drop <name>",
@@ -239,7 +241,6 @@ Run "<command> -h" for each command's flags.
 	"serve.daoPoolEmpty":     "the pool is empty; run ags login <name> or ags add <name> first",
 	"serve.daoFirstFail":     "no usable account on the first round: %v",
 	"serve.daoNone":          "no usable account for now: %v",
-	"serve.daoStateFail":     "failed to persist the selected account: %v",
 	"probe.tempFail":         "failed to create the log file: %w",
 	"probe.dirFail":          "failed to create the log directory: %w",
 	"probe.openFail":         "failed to open the log: %w",

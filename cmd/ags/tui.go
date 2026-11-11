@@ -187,6 +187,9 @@ func syncKeyringAccount(sw accountSwitch) error {
 	if err := storeKeyring(secretFromAccount(a)); err != nil {
 		return i18n.Errorf("pool.syncFail", sw.name, err)
 	}
+	// 写 keyring 成功后立刻刷新「ags 上次写入的身份」快照。
+	// use / tui / daemon 三条路径都汇到这里，快照才不会与 keyring 脱节。
+	recordSelection(a.Name, a.Email)
 	return nil
 }
 
