@@ -466,14 +466,10 @@ func resolveCandidates(name string) ([]*pool.Account, error) {
 	if err != nil {
 		return nil, i18n.Errorf("pool.noCandidates", err)
 	}
-	claims, claimsErr := sec.Claims()
-	if claimsErr != nil {
-		return nil, i18n.Errorf("pool.claimsFail", claimsErr)
-	}
 	return []*pool.Account{{
 		Name:            "keyring",
 		Email:           email,
-		ClientID:        claims.Audience(),
+		ClientID:        sec.ClientID(),
 		AccessToken:     sec.Token.AccessToken,
 		RefreshToken:    sec.Token.RefreshToken,
 		Expiry:          sec.Token.Expiry.Time,

@@ -5,6 +5,24 @@
 
 ## [Unreleased]
 
+## [v0.9.7] - 2026-11-11
+
+### Fixed
+- **keyring 里的 agy 凭据读不出身份**：agy 自己登录时写的是它自己的 schema ——
+  `{token, id_token_email, auth_method}`，**没有 `id_token`**（`token` 里还多一个
+  `expires_in`）。而 ags 的 `Secret.Email()` 只从 `id_token` 里解邮箱，于是 agy 一
+  登录（它会覆盖 keyring 里那唯一一条条目），`ags status` 就报「凭据缺少 id_token」，
+  `ags list` 末尾显示「读取失败或未登录」，**`ags add` 直接失败**（文档里
+  「agy 登录 → `ags add`」的推荐流程因此中断），池空时 `serve` / `tui` 的 keyring
+  回落也起不来。
+  现在 `Secret` 认 `id_token_email`：`Email()` 先试 `id_token`（Google 签发，最权威），
+  解不出来时回落到它；新增 `Secret.ClientID()`，没有 `id_token` 就返回空串，由
+  `token.Refresh` 回落到内置 client_id，不再把整条链路判死。
+  `add` 与 `serve` 的空池回落都改用它，不再硬要求 `Claims()`。
+- **英文界面里蹦出中文**：`internal/keyring` 里几条错误（缺 id_token、条目为空、
+  token 全空、写 keyring 失败…）是硬编码中文，没进文案表。现在补了 9 个
+  `keyring.*` key，三种语言齐全。
+
 ## [v0.9.6] - 2026-11-11
 
 ### Changed

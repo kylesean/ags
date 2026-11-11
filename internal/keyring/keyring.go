@@ -70,17 +70,17 @@ func writeFallback(path string, raw []byte) error {
 // 调用方负责在写入后重启 agy，使进程重新读取凭据。
 func Store(sec *Secret) error {
 	if sec == nil {
-		return errors.New("凭据为 nil")
+		return i18n.Errorf("keyring.nilSecret")
 	}
 	raw, err := json.Marshal(sec)
 	if err != nil {
-		return fmt.Errorf("序列化凭据失败: %w", err)
+		return i18n.Errorf("keyring.marshalFail", err)
 	}
 	if err := setSecret(Service, Username, string(raw)); err == nil {
 		return nil
 	} else if keyringReachable() {
 		// 后端可达却写失败：不降级——否则 agy 仍读 keyring，切换会静默失效。
-		return fmt.Errorf("写入 keyring 失败: %w", err)
+		return i18n.Errorf("keyring.writeFail", err)
 	}
 	// 后端不可达：降级写 agy 本地 token 文件。
 	if fb := fallbackPath(); fb != "" {
@@ -88,7 +88,7 @@ func Store(sec *Secret) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("写入 keyring 失败: %w", err)
+	return i18n.Errorf("keyring.writeFail", err)
 }
 
 // ExpiryTime 兼容 RFC3339 字符串、Unix 秒数字面量、null 与缺失。
@@ -139,10 +139,17 @@ type Token struct {
 }
 
 // Secret 是 keyring 中存放的完整 JSON。
+//
+// ags 写的格式带 id_token（Google 签发的 JWT，里面有 email 与 aud）；agy
+// 自己登录时写的是另一套：**没有 id_token**，只把邮箱放在 id_token_email。
+// 两种都要能读 —— agy 一登录就会覆盖 keyring 里那唯一一条条目。
 type Secret struct {
 	Token      Token  `json:"token"`
 	AuthMethod string `json:"auth_method"`
 	IDToken    string `json:"id_token"`
+
+	// IDTokenEmail 是 agy schema 里的邮箱字段（对应 ags 的 id_token.email）。
+	IDTokenEmail string `json:"id_token_email"`
 }
 
 // Claims 是 id_token JWT payload 的最小可解子集。
@@ -173,7 +180,7 @@ func Raw() (string, error) {
 	s, err := getSecret(Service, Username)
 	if err == nil {
 		if strings.TrimSpace(s) == "" {
-			return "", errors.New("keyring 条目内容为空")
+			return "", i18n.Errorf("keyring.emptyEntry")
 		}
 		return s, nil
 	}
@@ -196,7 +203,7 @@ func Parse(raw string) (*Secret, error) {
 		return nil, i18n.Errorf("keyring.badJSON", err)
 	}
 	if sec.Token.AccessToken == "" && sec.Token.RefreshToken == "" {
-		return nil, errors.New("凭据里 access_token 与 refresh_token 均为空")
+		return nil, i18n.Errorf("keyring.tokensEmpty")
 	}
 	return &sec, nil
 }
@@ -204,21 +211,39 @@ func Parse(raw string) (*Secret, error) {
 // Claims 解出 id_token 里的身份。
 func (s *Secret) Claims() (*Claims, error) {
 	if s.IDToken == "" {
-		return nil, errors.New("凭据缺少 id_token，无法识别账号身份")
+		return nil, i18n.Errorf("keyring.noIDToken")
 	}
 	return decodeJWT(s.IDToken)
 }
 
-// Email 返回当前登录账号的邮箱。
-func (s *Secret) Email() (string, error) {
+// ClientID 返回凭据对应的 OAuth client_id（id_token 的 aud）。
+//
+// 没有 id_token（agy 自己写的格式）时返回空串而不是错误：刷新时
+// token.Refresh 会回落到内置客户端，把整条链路判死没有意义。
+func (s *Secret) ClientID() string {
 	c, err := s.Claims()
 	if err != nil {
-		return "", err
+		return ""
 	}
-	if c.Email == "" {
-		return "", errors.New("id_token 中没有 email 字段")
+	return c.Audience()
+}
+
+// Email 返回当前登录账号的邮箱。
+//
+// 优先 id_token（Google 签发，最权威），解不出来时回落到 agy 写的
+// id_token_email —— 否则 agy 一登录，status / list / add 就全都读不到身份。
+func (s *Secret) Email() (string, error) {
+	c, claimsErr := s.Claims()
+	if claimsErr == nil && c.Email != "" {
+		return c.Email, nil
 	}
-	return c.Email, nil
+	if e := strings.TrimSpace(s.IDTokenEmail); e != "" {
+		return e, nil
+	}
+	if claimsErr != nil {
+		return "", claimsErr
+	}
+	return "", i18n.Errorf("keyring.noEmail")
 }
 
 // Current 一步拿到「解析后的凭据 + 邮箱」。
@@ -247,11 +272,11 @@ func decodeJWT(tok string) (*Claims, error) {
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
 	if err != nil {
-		return nil, fmt.Errorf("解码 id_token payload 失败: %w", err)
+		return nil, i18n.Errorf("keyring.decodeFail", err)
 	}
 	var c Claims
 	if err := json.Unmarshal(payload, &c); err != nil {
-		return nil, fmt.Errorf("解析 id_token claims 失败: %w", err)
+		return nil, i18n.Errorf("keyring.claimsFail", err)
 	}
 	return &c, nil
 }

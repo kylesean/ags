@@ -11,6 +11,8 @@ import (
 	"time"
 
 	kr "github.com/zalando/go-keyring"
+
+	"github.com/kylesean/ags/internal/i18n"
 )
 
 // stubKeyring 替换 keyring 读写 seam，测试结束自动还原。传 nil 表示不替换该项。
@@ -81,8 +83,8 @@ func TestRawDoesNotFallBackOnEmptyEntry(t *testing.T) {
 	stubKeyring(t, func(string, string) (string, error) { return "   ", nil }, nil)
 
 	_, err := Raw()
-	if err == nil || !strings.Contains(err.Error(), "内容为空") {
-		t.Fatalf("err = %v, want 提及内容为空", err)
+	if want := i18n.Tr("keyring.emptyEntry"); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v, want 提及 %q", err, want)
 	}
 }
 
@@ -383,13 +385,26 @@ func TestClaimsEmailMissingIsAnError(t *testing.T) {
 	}
 }
 
+// Claims 仍然要求 id_token（身份、aud 只能从它解）；但 Email 有回落来源，
+// 「没有 id_token」本身不再等于「读不出身份」—— 见 TestParseAcceptsAgySchema。
 func TestClaimsRequiresIDToken(t *testing.T) {
-	sec := &Secret{}
+	sec := &Secret{IDTokenEmail: "agy@example.com"}
 	if _, err := sec.Claims(); err == nil {
-		t.Error("缺 id_token 时应当报错")
+		t.Error("缺 id_token 时 Claims 应当报错")
 	}
-	if _, err := sec.Email(); err == nil {
-		t.Error("缺 id_token 时 Email 应当报错")
+	email, err := sec.Email()
+	if err != nil {
+		t.Fatalf("有 id_token_email 时 Email 不该报错: %v", err)
+	}
+	if email != "agy@example.com" {
+		t.Errorf("Email = %q", email)
+	}
+	if got := sec.ClientID(); got != "" {
+		t.Errorf("ClientID = %q，应为空", got)
+	}
+
+	if _, err := (&Secret{}).Email(); err == nil {
+		t.Error("两个来源都没有时 Email 应当报错")
 	}
 }
 
@@ -432,5 +447,94 @@ func TestStoreSerializesSecretForAgyKeyring(t *testing.T) {
 	}
 	if got.Token.AccessToken != "at" || got.Token.RefreshToken != "rt" || got.IDToken != "h.p.s" {
 		t.Errorf("stored credentials = %+v", got)
+	}
+}
+
+// agy 1.5.5 自己写 keyring 时用的是它自己的 schema：不存 id_token，
+// 只存 id_token_email，token 里还多一个 expires_in。
+//
+//	{"token":{...},"id_token_email":"a@b","auth_method":"consumer"}
+//
+// 这条格式必须能读：agy 登录会覆盖 keyring 里那唯一一条条目，而
+// status / list / add / 空池回落全都靠它识别身份。
+const agySchemaRaw = `{
+	"token": {
+		"access_token": "at",
+		"token_type": "Bearer",
+		"refresh_token": "rt",
+		"expiry": "2026-11-11T20:42:18.909574983+08:00",
+		"expires_in": 3599
+	},
+	"id_token_email": "agy@example.com",
+	"auth_method": "consumer"
+}`
+
+func TestParseAcceptsAgySchema(t *testing.T) {
+	sec, err := Parse(agySchemaRaw)
+	if err != nil {
+		t.Fatalf("Parse(agy schema): %v", err)
+	}
+	if sec.Token.AccessToken != "at" || sec.Token.RefreshToken != "rt" {
+		t.Errorf("token = %+v", sec.Token)
+	}
+	if sec.IDToken != "" {
+		t.Errorf("这份凭据本就没有 id_token，got %q", sec.IDToken)
+	}
+	if sec.Token.Expiry.IsZero() {
+		t.Error("expiry 没被解析出来")
+	}
+	email, err := sec.Email()
+	if err != nil {
+		t.Fatalf("Email: %v", err)
+	}
+	if email != "agy@example.com" {
+		t.Errorf("Email = %q，want agy@example.com", email)
+	}
+	// 没有 id_token 就解不出 aud；client_id 留空，刷新时回落到内置客户端。
+	if got := sec.ClientID(); got != "" {
+		t.Errorf("ClientID = %q，没有 id_token 时应当为空", got)
+	}
+}
+
+// 两条来源都在时，id_token 是更权威的那个（它是 Google 签发的）。
+func TestEmailPrefersIDTokenOverAgyEmail(t *testing.T) {
+	sec := &Secret{
+		IDToken:      makeJWT(`{"email":"jwt@example.com"}`),
+		IDTokenEmail: "agy@example.com",
+	}
+	email, err := sec.Email()
+	if err != nil {
+		t.Fatalf("Email: %v", err)
+	}
+	if email != "jwt@example.com" {
+		t.Errorf("Email = %q，want jwt@example.com", email)
+	}
+}
+
+// id_token 损坏时不能把整条读取路径判死 —— agy 那份 id_token_email 仍然可用。
+func TestEmailFallsBackWhenIDTokenUnusable(t *testing.T) {
+	for name, idt := range map[string]string{
+		"不是 JWT":    "garbage",
+		"payload 坏": "h.!!!.s",
+		"没有 email":  makeJWT(`{"sub":"123"}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			sec := &Secret{IDToken: idt, IDTokenEmail: "agy@example.com"}
+			email, err := sec.Email()
+			if err != nil {
+				t.Fatalf("Email: %v", err)
+			}
+			if email != "agy@example.com" {
+				t.Errorf("Email = %q，want agy@example.com", email)
+			}
+		})
+	}
+}
+
+// 两个来源都没有时仍然要报错，不能返回空串冒充成功。
+func TestEmailErrorsWhenNoIdentitySource(t *testing.T) {
+	sec := &Secret{Token: Token{AccessToken: "at", RefreshToken: "rt"}}
+	if _, err := sec.Email(); err == nil {
+		t.Fatal("既没有 id_token 也没有 id_token_email 时应报错")
 	}
 }

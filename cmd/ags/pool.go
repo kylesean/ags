@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/kylesean/ags/internal/i18n"
-	"github.com/kylesean/ags/internal/keyring"
 	"github.com/kylesean/ags/internal/pool"
 	"github.com/kylesean/ags/internal/term"
 )
@@ -34,7 +33,7 @@ func cmdAdd(args []string) error {
 		return i18n.Errorf("add.exists", name, name)
 	}
 
-	sec, email, err := keyring.Current()
+	sec, email, err := keyringCurrent()
 	if err != nil {
 		return i18n.Errorf("add.readFail", err)
 	}
@@ -45,15 +44,11 @@ func cmdAdd(args []string) error {
 	if existing != nil {
 		return i18n.Errorf("add.emailDup", email, existing.Name, existing.Name)
 	}
-	claims, err := sec.Claims()
-	if err != nil {
-		return i18n.Errorf("add.claimsFail", err)
-	}
 
 	a := &pool.Account{
 		Name:         name,
 		Email:        email,
-		ClientID:     claims.Audience(),
+		ClientID:     sec.ClientID(),
 		AddedAt:      time.Now().UTC(),
 		AccessToken:  sec.Token.AccessToken,
 		RefreshToken: sec.Token.RefreshToken,
@@ -115,7 +110,7 @@ func cmdList(args []string) error {
 
 	// 当前 keyring 账号用于标注，读不到也不该让 list 挂掉。
 	curEmail := ""
-	if _, email, err := keyring.Current(); err == nil {
+	if _, email, err := keyringCurrent(); err == nil {
 		curEmail = email
 	}
 
@@ -261,7 +256,7 @@ func cmdStatus(args []string) error {
 	}
 
 	fmt.Println(i18n.Tr("status.keyringHdr"))
-	sec, email, err := keyring.Current()
+	sec, email, err := keyringCurrent()
 	if err != nil {
 		fmt.Println(i18n.Trf("status.readFail", err))
 	} else {
