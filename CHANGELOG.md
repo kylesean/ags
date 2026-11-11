@@ -5,6 +5,47 @@
 
 ## [Unreleased]
 
+## [v0.9.6] - 2026-11-11
+
+### Changed
+- **`expires` 说清是谁的过期时间**：`list` / `status` / `login` 的列头与标签统一改成
+  「token 过期」—— 账号本身不过期（`refresh_token` 长期有效），会过期的是寿命约
+  1 小时的 access_token，而且每次续期都会把时刻重置成「此刻 + 1 小时」。
+  值也从单一相对时间改成相对值 + 钟点并列（`29m 后（19:44）`），
+  过期时给出具体时刻（`已过期（11-08 19:15）`），不再是光秃秃的「已过期」。
+  以前只有相对值，看起来像「根本没有过期时间」。
+- **`state.json` 的含义收窄为「ags 上次写入 keyring 的身份」**：它以前只由
+  `daemon` 在真正切换时落盘，`ags use` / `ags tui` 把 keyring 改回别的号却不更新，
+  快照就会长期停在一个月前的那次切换上。现在写 keyring 统一经过
+  `syncKeyringAccount`，`use` / `tui` / `daemon` 三条路径都会刷新快照；
+  快照写失败只影响提示（尽力而为），不会让已经成功的切换失败。
+
+### Fixed
+- **额度检查对「没有默认项目」的账号一律 403**：`retrieveUserQuotaSummary` 的请求体
+  以前恒为 `{}`，全靠上游从 token 自行解析项目。解析得到就 200，解析不到就回
+  `403 SUBSCRIPTION_REQUIRED`，文案是「你没有这个产品的有效许可证」—— 于是同一个
+  free-tier 的两个号，A 正常、B 永远被读成「没订阅」，日志里只剩一段误导人的许可证
+  错误，选号也就永远落到 A。
+  现在先 `POST /v1internal:loadCodeAssist` 取 `cloudaicompanionProject`，再带上
+  `{"project":"<id>"}` 请求额度；解析不到（接口失败、字段缺失、空串）时回退到 `{}`，
+  保住能自解析项目的账号。项目 id 不缓存：它按 token 解析，换号或换订阅后会漂。
+  代价是每个账号多一次只读往返（轮询 3 分钟一次）。
+  实测 2026-11-11：B 带 project 后返回 `gemini-weekly 0.29%`，不再 403。
+- **`ags status` 的重启提示会给出反向建议**：旧文案无条件断言「keyring 仍是旧身份，
+  请重启 agy 生效」，但 keyring 里完全可能才是较新的那个 —— 比如 `ags use` 换过号，
+  daemon 的旧快照却还留着。现在只陈述事实：
+  `ags 于 <时间> 把 keyring 写为 B (…)，当前 keyring 是 A；要用 B 请执行 ags use B 并重启 agy`，
+  附上时间戳让用户自己判断新旧，不再假设哪一侧落后。
+- **测试污染真实缓存（第二次）**：`cmdUse` 现在写 keyring 后也会刷新 `state.json`，
+  `use_regression_test.go` 因此把假账号 `B@x` 写进了真实的
+  `~/.cache/ags/state.json`。除了各测试自行隔离，`cmd/ags` 现在用包级 `TestMain`
+  把 `AGS_CACHE_DIR` 钉在临时目录 —— 这类测试再也碰不到用户缓存。
+
+## [v0.9.0 – v0.9.5] - 2026-10-24
+
+这几个 tag 当时在同一天连续切出，变更没有拆进各自的段落。为避免把 10 月的
+内容记成「最新版本」，这里按内容合并成一段；逐条对应关系见各 tag 的 commit。
+
 ### Changed
 - **README 去掉冗余的 `README_zh.md`**：它停留在 v0.6.0、落后 17 个 commit，
   却仍被打进发布包 —— 结果包里同时有两份互相矛盾的中文说明。
