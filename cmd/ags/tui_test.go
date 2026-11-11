@@ -83,6 +83,7 @@ func TestIsOneShotAgy(t *testing.T) {
 
 func TestSyncKeyringAccountUsesPoolCredentials(t *testing.T) {
 	t.Setenv("AGS_DATA_DIR", t.TempDir())
+	t.Setenv("AGS_CACHE_DIR", t.TempDir())
 	a := &pool.Account{
 		Name: "B", Email: "b@example.com", AccessToken: "at", RefreshToken: "rt",
 		IDToken: "id", AuthMethod: "consumer", Expiry: time.Now().Add(time.Hour),
