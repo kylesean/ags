@@ -337,14 +337,23 @@ func cmdDrop(args []string) error {
 	return nil
 }
 
-// fmtExpiry 把过期时刻说成人话。
+// fmtExpiry 把 access_token 的过期时刻说成人话。
+//
+// 它描述的是 token 的寿命（约 1 小时，由 refresh_token 自动续），不是账号寿命，
+// 也不是额度重置时间 —— 所以调用方的标签必须点名 token，否则会被读成「账号过期」。
+//
+// 相对值和钟点并列：相对值回答「要不要现在管」，钟点回答「具体几点」。
+// 只给相对值会让人以为凭据永不失效（每次续期都把时刻推回 1 小时后，
+// 相对值永远落在同一个区间）；只给钟点又得心算。
 func fmtExpiry(t time.Time) string {
 	if t.IsZero() {
 		return i18n.Tr("common.dash")
 	}
+	local := t.Local()
 	d := time.Until(t)
 	if d < 0 {
-		return i18n.Tr("common.expired")
+		// 过期后给绝对时刻：只说「已过期」看不出陈旧程度。
+		return i18n.Trf("common.expiredAt", local.Format("01-02 15:04"))
 	}
 	if d < time.Hour {
 		// Round 到分钟后直接格式化，避免出现 "38m0s" 这种带秒的残留。
@@ -352,9 +361,11 @@ func fmtExpiry(t time.Time) string {
 		if rounded < time.Minute {
 			rounded = time.Minute
 		}
-		return i18n.Trf("common.inDuration", fmt.Sprintf("%dm", int(rounded.Minutes())))
+		return i18n.Trf("common.inDurationAt",
+			fmt.Sprintf("%dm", int(rounded.Minutes())), local.Format("15:04"))
 	}
-	return t.Local().Format("01-02 15:04")
+	// 远期（token 正常情况下走不到这里）只给绝对时刻，相对值没有信息量。
+	return local.Format("01-02 15:04")
 }
 
 func orDash(s string) string {
