@@ -38,7 +38,7 @@ func TestTriggerSingleAccount(t *testing.T) {
 	seen := map[string]int{}
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
-		seen[r.Header.Get("Authorization")]++
+		seen[r.Header.Get("Authorization")+" "+r.URL.Path]++
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"groups":[{"displayName":"Gemini Models","buckets":[
@@ -56,7 +56,20 @@ func TestTriggerSingleAccount(t *testing.T) {
 	qw.checkOne(context.Background(), "A")
 	mu.Lock()
 	defer mu.Unlock()
-	if len(seen) != 1 || seen["Bearer TOK-A"] != 1 {
-		t.Fatalf("单号即查应只查 A，got %v", seen)
+
+	// 单号即查只允许碰 A —— B 的 token 一次都不该出现。
+	// 每个号是两次往返：loadCodeAssist 解析项目 + quotaSummary 取额度。
+	// 次数写死（而不是「>=1」）是为了顺带盯住别退化成按号重复轮询。
+	want := map[string]int{
+		"Bearer TOK-A /v1internal:loadCodeAssist":           1,
+		"Bearer TOK-A /v1internal:retrieveUserQuotaSummary": 1,
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("单号即查应只查 A（两次往返），got %v", seen)
+	}
+	for k, n := range want {
+		if seen[k] != n {
+			t.Fatalf("缺少或重复 %q: got %v", k, seen)
+		}
 	}
 }

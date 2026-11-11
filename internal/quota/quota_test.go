@@ -341,3 +341,126 @@ func TestFetchRejectsEmptyTokenAndBadJSON(t *testing.T) {
 		t.Error("非 JSON 响应应报错")
 	}
 }
+
+// stubCodeAssist 起一个同时服务 loadCodeAssist 与额度汇总的桩，
+// 把每次请求的 path→body 记下来，供断言"到底带了什么参数"。
+func stubCodeAssist(t *testing.T, lcaBody, quotaBody string, quotaStatus int) (*httptest.Server, *map[string]string) {
+	t.Helper()
+	bodies := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies[r.URL.Path] = strings.TrimSpace(string(b))
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1internal:loadCodeAssist":
+			if lcaBody == "" {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"error":{"status":"PERMISSION_DENIED"}}`)
+				return
+			}
+			_, _ = io.WriteString(w, lcaBody)
+		case "/v1internal:retrieveUserQuotaSummary":
+			if quotaStatus != 0 && quotaStatus != http.StatusOK {
+				w.WriteHeader(quotaStatus)
+				_, _ = io.WriteString(w, `{"error":{"status":"SUBSCRIPTION_REQUIRED"}}`)
+				return
+			}
+			_, _ = io.WriteString(w, quotaBody)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &bodies
+}
+
+// RED: 额度请求必须带上 loadCodeAssist 解析出的项目 id。
+//
+// 实测（2026-11-11，两个真实账号）：不带 project 时，没有默认项目的账号
+// 会被上游回 403 SUBSCRIPTION_REQUIRED —— 文案说"没有许可证"，实际只是
+// 没告诉它查哪个项目；带上 project 立刻 200。
+func TestFetchSendsProjectFromLoadCodeAssist(t *testing.T) {
+	srv, bodies := stubCodeAssist(t,
+		`{"cloudaicompanionProject":"proj-1","currentTier":{"id":"free-tier"}}`, realSummary, 0)
+
+	sum, err := Fetch(context.Background(), srv.URL, "tok", "ua")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if sum == nil || sum.Gemini() == nil {
+		t.Fatal("汇总为空")
+	}
+	if _, ok := (*bodies)["/v1internal:loadCodeAssist"]; !ok {
+		t.Error("必须先调 loadCodeAssist 解析项目")
+	}
+	if got, want := (*bodies)["/v1internal:retrieveUserQuotaSummary"], `{"project":"proj-1"}`; got != want {
+		t.Errorf("额度请求体 = %s，want %s", got, want)
+	}
+}
+
+// 上游也可能把项目写成 {"id": "..."}；两种形态都要认。
+func TestFetchSendsProjectFromObjectForm(t *testing.T) {
+	srv, bodies := stubCodeAssist(t,
+		`{"cloudaicompanionProject":{"id":"proj-2"}}`, realSummary, 0)
+
+	if _, err := Fetch(context.Background(), srv.URL, "tok", "ua"); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if got, want := (*bodies)["/v1internal:retrieveUserQuotaSummary"], `{"project":"proj-2"}`; got != want {
+		t.Errorf("额度请求体 = %s，want %s", got, want)
+	}
+}
+
+// RED: 解析不到项目时必须回退到 {}，不能把整个额度检查拖崩 ——
+// 有默认项目的账号（付费/已绑定的）带 {} 照样 200。
+func TestFetchFallsBackWhenProjectMissing(t *testing.T) {
+	for name, lca := range map[string]string{
+		"没有 project 字段":     `{"currentTier":{"id":"standard-tier"}}`,
+		"project 为空串":       `{"cloudaicompanionProject":""}`,
+		"loadCodeAssist 挂了": "", // 桩返回 403
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, bodies := stubCodeAssist(t, lca, realSummary, 0)
+			if _, err := Fetch(context.Background(), srv.URL, "tok", "ua"); err != nil {
+				t.Fatalf("Fetch 应回退而不是失败: %v", err)
+			}
+			if got := (*bodies)["/v1internal:retrieveUserQuotaSummary"]; got != "{}" {
+				t.Errorf("回退请求体 = %s，want {}", got)
+			}
+		})
+	}
+}
+
+// 额度接口本身 403 时仍要如实报错，不能因为"带了 project 就该成功"而静默。
+func TestFetchQuota403StillErrors(t *testing.T) {
+	srv, _ := stubCodeAssist(t, `{"cloudaicompanionProject":"p"}`, "", http.StatusForbidden)
+	if _, err := Fetch(context.Background(), srv.URL, "tok", "ua"); err == nil {
+		t.Fatal("额度接口 403 必须返回 error")
+	} else if !strings.Contains(err.Error(), "403") {
+		t.Errorf("错误信息没带上状态码: %v", err)
+	}
+}
+
+// projectID 是纯函数，边界值单独钉住：任何"看起来有值但其实是空"的形态
+// 都必须解析成空串，否则会把 "null" 之类的字面量当项目名发给上游。
+func TestProjectIDEdgeCases(t *testing.T) {
+	cases := map[string]struct{ raw, want string }{
+		"缺失":     {"", ""},
+		"null":   {"null", ""},
+		"空串":     {`""`, ""},
+		"空白串":    {`"  "`, ""},
+		"字符串形态":  {`"proj-1"`, "proj-1"},
+		"带空白字符串": {`" proj-2 "`, "proj-2"},
+		"对象形态":   {`{"id":"proj-3"}`, "proj-3"},
+		"对象缺 id": {`{"name":"x"}`, ""},
+		"对象空 id": {`{"id":""}`, ""},
+		"数字形态":   {`42`, ""},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			if got := projectID(json.RawMessage(c.raw)); got != c.want {
+				t.Errorf("projectID(%s) = %q，want %q", c.raw, got, c.want)
+			}
+		})
+	}
+}

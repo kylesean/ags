@@ -29,6 +29,18 @@ import (
 // MethodRetrieveUserQuotaSummary 是取额度汇总的方法路径。
 const MethodRetrieveUserQuotaSummary = "/v1internal:retrieveUserQuotaSummary"
 
+// MethodLoadCodeAssist 是解析「这个账号属于哪个 Code Assist 项目」的方法路径。
+//
+// 额度汇总接口要求请求体里点名项目。不点名时上游会尝试从 token 自行解析，
+// 解析得到就 200、解析不到就 403 SUBSCRIPTION_REQUIRED —— 文案是
+// 「你没有这个产品的有效许可证」，实际原因只是没告诉它查哪个项目。
+// 实测（2026-11-11）：同一 free-tier 的两个号，A 不带 project 也是 200，
+// B 不带则 403、带上 project 立刻 200 并返回正常的 weekly 桶。
+const MethodLoadCodeAssist = "/v1internal:loadCodeAssist"
+
+// loadCodeAssistBody 是固定请求体：只声明 IDE 类型，没有别的可传。
+const loadCodeAssistBody = `{"metadata":{"ideType":"ANTIGRAVITY"}}`
+
 // GEMINI 组的分组名与两个窗口的 bucketId（实测值）。
 //
 // 用 bucketId 认组比用 displayName 更硬：displayName 是展示字段，
@@ -291,6 +303,11 @@ func (b *Bucket) describe() string {
 // 与 cloudcode.FetchModels 同样的三条请求纪律：Content-Type、
 // Authorization、以及**许可证闸门 UA**。失败一律返回 error 而不是空汇总 ——
 // 空汇总会被读成「没有 GEMINI 组」，从而静默不冷却。
+//
+// 额度汇总要求请求体带 project，所以这里先调一次 loadCodeAssist 解析项目 id
+// （每个账号一次额外往返）。解析不到时回退到 {}：能自解析项目的账号带空体
+// 照样成功，而企业账号的项目可能本来就是空的 —— 回退只会让上游多一次
+// 自行解析的机会，不会比现在更差。
 func Fetch(ctx context.Context, upstream, accessToken, userAgent string) (*Summary, error) {
 	if accessToken == "" {
 		return nil, fmt.Errorf("access_token 为空")
@@ -298,8 +315,74 @@ func Fetch(ctx context.Context, upstream, accessToken, userAgent string) (*Summa
 	if strings.HasSuffix(upstream, "/") {
 		upstream = strings.TrimRight(upstream, "/")
 	}
+
+	// 不缓存项目 id：它是按 token 解析的，换号/换订阅后缓存会漂；
+	// 额度轮询本身是 3 分钟一次，多一次只读往返可以接受。
+	payload := []byte("{}")
+	if project := resolveProject(ctx, upstream, accessToken, userAgent); project != "" {
+		if b, err := json.Marshal(map[string]string{"project": project}); err == nil {
+			payload = b
+		}
+	}
+
+	body, err := post(ctx, upstream, MethodRetrieveUserQuotaSummary, accessToken, userAgent, payload)
+	if err != nil {
+		return nil, err
+	}
+
+	var sum Summary
+	if err := json.Unmarshal(body, &sum); err != nil {
+		return nil, fmt.Errorf("解析额度汇总失败: %w", err)
+	}
+	return &sum, nil
+}
+
+// resolveProject 用 loadCodeAssist 解析项目 id。
+//
+// 任何失败（网络、非 200、字段缺失）都返回空串而不是 error：项目只是
+// 额度请求的可选参数，解析不出来时调用方回退到 {} 仍然可能成功。
+func resolveProject(ctx context.Context, upstream, accessToken, userAgent string) string {
+	body, err := post(ctx, upstream, MethodLoadCodeAssist, accessToken, userAgent,
+		[]byte(loadCodeAssistBody))
+	if err != nil {
+		return ""
+	}
+	var resp struct {
+		Project json.RawMessage `json:"cloudaicompanionProject"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return ""
+	}
+	return projectID(resp.Project)
+}
+
+// projectID 从 cloudaicompanionProject 里取 id。
+//
+// 上游两种形态都出现过：直接给字符串，或者给 {"id":"..."} 对象。
+// 真正的响应是后者，字符串形态见于较早的抓包，两种都认不会出错。
+func projectID(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return strings.TrimSpace(s)
+	}
+	var obj struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &obj); err == nil {
+		return strings.TrimSpace(obj.ID)
+	}
+	return ""
+}
+
+// post 向上游发一个带许可证闸门 UA 的 POST，返回 200 的响应体。
+// 错误信息里保留状态码与上游原文 —— 调用方要靠状态码区分
+// 「没权限」和「网络不通」。
+func post(ctx context.Context, upstream, method, accessToken, userAgent string, payload []byte) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		upstream+MethodRetrieveUserQuotaSummary, bytes.NewReader([]byte("{}")))
+		upstream+method, bytes.NewReader(payload))
 	if err != nil {
 		return nil, fmt.Errorf("构造请求失败: %w", err)
 	}
@@ -311,7 +394,7 @@ func Fetch(ctx context.Context, upstream, accessToken, userAgent string) (*Summa
 	// 本机到 Google 的直连不通，一切出网靠环境变量里的本地代理。
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("请求 %s 失败: %w", MethodRetrieveUserQuotaSummary, err)
+		return nil, fmt.Errorf("请求 %s 失败: %w", method, err)
 	}
 	defer func() {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
@@ -325,12 +408,7 @@ func Fetch(ctx context.Context, upstream, accessToken, userAgent string) (*Summa
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("上游 %d: %s", resp.StatusCode, clip(body, 512))
 	}
-
-	var sum Summary
-	if err := json.Unmarshal(body, &sum); err != nil {
-		return nil, fmt.Errorf("解析额度汇总失败: %w", err)
-	}
-	return &sum, nil
+	return body, nil
 }
 
 // clip 截断并压平超长文本，避免把上游整页错误写进日志。
