@@ -1,22 +1,77 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
+	"io"
+	"os"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/kylesean/ags/internal/i18n"
-	"github.com/kylesean/ags/internal/pool"
-	"github.com/kylesean/ags/internal/quota"
 	"github.com/kylesean/ags/internal/term"
 )
 
+// 本文件只做一件事：把 `agy -p "/usage" --output-format json` 打印的文本
+// 渲染成人能看的表。
+//
+// 为什么不再自己查额度：直接查额度要调上游的内部端点
+// retrieveUserQuotaSummary，而 Antigravity ToS 第 6 条禁止第三方软件借
+// OAuth 访问 Service。解析官方客户端自己打印的东西不碰凭据、不联网，
+// 是唯一没有条款风险的读法 —— 所以查询代码整包删掉了，只留解析与渲染。
+
+// usageBucket 是一个额度窗口。
+type usageBucket struct {
+	BucketID          string   `json:"bucketId"`
+	DisplayName       string   `json:"displayName"`
+	Window            string   `json:"window"`
+	ResetTime         string   `json:"resetTime"`
+	RemainingFraction *float64 `json:"remainingFraction"`
+	Description       string   `json:"description"`
+}
+
+// Remaining 返回剩余比例，以及「上游到底给没给这个字段」。
+//
+// 字段缺失时返回 (0, false)，调用方必须当未知处理 —— 把缺失误读成 0
+// 会把一个明明还有额度的窗口显示成耗尽。
+func (b *usageBucket) Remaining() (float64, bool) {
+	if b == nil || b.RemainingFraction == nil {
+		return 0, false
+	}
+	return *b.RemainingFraction, true
+}
+
+// Reset 解析 resetTime（RFC3339 UTC）。解析不出返回零值。
+func (b *usageBucket) Reset() time.Time {
+	if b == nil || b.ResetTime == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, b.ResetTime)
+	if err != nil {
+		return time.Time{}
+	}
+	return t.UTC()
+}
+
+// usageGroup 是额度汇总里的一组模型。
+type usageGroup struct {
+	DisplayName string        `json:"displayName"`
+	Description string        `json:"description"`
+	Buckets     []usageBucket `json:"buckets"`
+}
+
+// usageSummary 是一次额度汇总。
+type usageSummary struct {
+	Description string       `json:"description"`
+	Groups      []usageGroup `json:"groups"`
+}
+
 // barWidth 是进度条内部的格子数。
 const barWidth = 24
+
+// indent 是每行内容的前导空格（与标签同宽，便于阅读）。
+const usageIndent = "  "
 
 // usageBar 画一条额度条：[████████░░░░░░░░░░░░░░░░] 47.44%
 func usageBar(fraction float64) string {
@@ -69,8 +124,8 @@ func humanizeReset(reset, now time.Time) string {
 	}
 }
 
-// windowLabel 把上游的 bucket 翻成当前语言的窗口标题。
-func windowLabel(b *quota.Bucket) string {
+// windowLabel 把 bucket 翻成当前语言的窗口标题。
+func windowLabel(b *usageBucket) string {
 	if b == nil {
 		return ""
 	}
@@ -90,7 +145,7 @@ func windowLabel(b *quota.Bucket) string {
 }
 
 // bucketStatus 是窗口状态的一句话。
-func bucketStatus(b *quota.Bucket, now time.Time) string {
+func bucketStatus(b *usageBucket, now time.Time) string {
 	if b == nil {
 		return ""
 	}
@@ -110,7 +165,7 @@ func bucketStatus(b *quota.Bucket, now time.Time) string {
 // groupTitle 是组标题。上游给的 displayName 是英文专名（"Gemini Models"、
 // "Claude and GPT models"），**不翻译** —— 它们与 agy 原生界面一致，
 // 翻了反而对不上。只做大小写整形。
-func groupTitle(g quota.Group) string {
+func groupTitle(g usageGroup) string {
 	name := strings.TrimSpace(g.DisplayName)
 	if name == "" {
 		return "UNKNOWN GROUP"
@@ -131,8 +186,8 @@ func groupRank(displayName string) int {
 	}
 }
 
-func sortGroups(groups []quota.Group) []quota.Group {
-	out := append([]quota.Group(nil), groups...)
+func sortGroups(groups []usageGroup) []usageGroup {
+	out := append([]usageGroup(nil), groups...)
 	sort.SliceStable(out, func(i, j int) bool {
 		ri, rj := groupRank(out[i].DisplayName), groupRank(out[j].DisplayName)
 		if ri != rj {
@@ -143,21 +198,14 @@ func sortGroups(groups []quota.Group) []quota.Group {
 	return out
 }
 
-// indent 是每行内容的前导空格（与标签同宽，便于阅读）。
-const usageIndent = "  "
-
-// renderAccountUsage 渲染一个账号的完整额度块。
+// renderUsage 把一个额度汇总渲染成多行文本。
 //
 // 布局要点（多语言下最容易崩的地方）：
 //   - description 实测 200+ 字符，必须按终端宽度折行，否则溢出
 //   - 窗口标题与状态行长度随语言变化，一律走 Wrap
-//   - 进度条用固定格数，不随语言变化，保证各账号之间可纵向对比
-func renderAccountUsage(name, email string, sum *quota.Summary, now time.Time) string {
+//   - 进度条用固定格数，不随语言变化，保证各组之间可纵向对比
+func renderUsage(sum *usageSummary, now time.Time) string {
 	var b strings.Builder
-	b.WriteString(i18n.Trf("usage.account", email) + "\n")
-	if name != "" {
-		b.WriteString(i18n.Trf("usage.pool", name) + "\n")
-	}
 
 	groups := sortGroups(sum.Groups)
 	if len(groups) == 0 {
@@ -207,108 +255,53 @@ func renderAccountUsage(name, email string, sum *quota.Summary, now time.Time) s
 	return b.String()
 }
 
-// formatUsageLine 是紧凑的一行式输出（表格用），保留给脚本/管道。
+// cmdUsage 解析 `agy -p "/usage" --output-format json` 的输出并渲染。
 //
-// 注意：这里是**机器可读**格式，刻意不本地化 —— 中英混排的表格会让
-// awk/cut 的列切分变得不可预测。表头只在 -compact 时本地化。
-func formatUsageLine(a *pool.Account, sum *quota.Summary) string {
-	g := sum.Gemini()
-	if g == nil {
-		return fmt.Sprintf("%s\t%s\t%s", a.Name, a.Email, i18n.Tr("usage.noGeminiGroup"))
-	}
-	return fmt.Sprintf("%s\t%s\t%s", a.Name, a.Email, g.Describe())
-}
-
-func formatUsageError(a *pool.Account, err error) string {
-	return fmt.Sprintf("%s\t%s\t%s: %v", a.Name, a.Email, i18n.Tr("common.failed"), err)
-}
-
-// cmdUsage 直接查询账号池的真实额度，不依赖 agy 的 /usage 命令。
+//	agy -p "/usage" --output-format json > u.json && ags usage -file u.json
+//	agy -p "/usage" --output-format json | ags usage
+//
+// 无 -file 时读 stdin；stdin 是终端（没有管道）时直接报错，
+// 否则会静默挂住等输入，用户看不出在等什么。
 func cmdUsage(args []string) error {
 	fs := flag.NewFlagSet("usage", flag.ContinueOnError)
-	account := fs.String("account", "", i18n.Tr("flag.account"))
-	upstream := fs.String("upstream", DefaultUpstream, i18n.Tr("flag.upstream"))
-	timeout := fs.Duration("timeout", 15*time.Second, i18n.Tr("flag.usageTimeout"))
-	compact := fs.Bool("compact", false, i18n.Tr("flag.compact"))
+	file := fs.String("file", "", i18n.Tr("flag.parseFile"))
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return i18n.Errorf("usage.noArgs")
 	}
-	if *timeout <= 0 {
-		return i18n.Errorf("use.timeout")
+	return cmdUsageParse(*file)
+}
+
+func cmdUsageParse(file string) error {
+	src := file
+	var (
+		raw []byte
+		err error
+	)
+	if file == "" || file == "-" {
+		src = i18n.Tr("usage.parseStdin")
+		// stdin 是终端说明没有管道：直接报错。否则会静默阻塞等输入，
+		// 用户看不出它在等什么 —— 这是 CLI 里最典型的「卡死」体感。
+		if fi, statErr := os.Stdin.Stat(); statErr == nil && fi.Mode()&os.ModeCharDevice != 0 {
+			return i18n.Errorf("usage.noStdin")
+		}
+		raw, err = io.ReadAll(os.Stdin)
+	} else {
+		raw, err = os.ReadFile(file)
+	}
+	if err != nil {
+		return i18n.Errorf("usage.parseReadFail", err)
 	}
 
-	accounts, err := resolveCandidates(*account)
+	sum, err := parseAgyUsageOutput(raw)
 	if err != nil {
 		return err
 	}
-	// 额度组同样受 UA 版本影响：旧版本只回 3p 组，看起来像「没有 GEMINI 组」。
-	ua := upstreamUserAgent(context.Background())
 
-	type result struct {
-		acc *pool.Account
-		sum *quota.Summary
-		err error
-	}
-	results := make([]result, len(accounts))
-	var wg sync.WaitGroup
-
-	for i, a := range accounts {
-		wg.Add(1)
-		go func(idx int, acc *pool.Account) {
-			defer wg.Done()
-			results[idx].acc = acc
-
-			accountCtx, cancel := context.WithTimeout(context.Background(), *timeout)
-			defer cancel()
-
-			needsRefresh := acc.AccessToken == "" ||
-				(!acc.Expiry.IsZero() && !time.Now().Before(acc.Expiry.Add(-5*time.Minute)))
-			if needsRefresh && acc.RefreshToken != "" {
-				if err := refreshAccount(accountCtx, acc); err != nil {
-					results[idx].err = err
-					return
-				}
-			}
-			sum, err := quota.Fetch(accountCtx, *upstream, acc.AccessToken, ua)
-			if err != nil {
-				results[idx].err = err
-				return
-			}
-			results[idx].sum = sum
-		}(i, a)
-	}
-	wg.Wait()
-
-	if *compact {
-		fmt.Println(i18n.Tr("usage.compactHeader"))
-	}
-	now := time.Now()
-	failed := 0
-	for _, r := range results {
-		if r.err != nil {
-			failed++
-			if *compact {
-				fmt.Println(formatUsageError(r.acc, r.err))
-			} else {
-				fmt.Print(i18n.Trf("usage.accountFail", r.acc.Email, r.err))
-				fmt.Println()
-			}
-			continue
-		}
-		if *compact {
-			fmt.Println(formatUsageLine(r.acc, r.sum))
-			continue
-		}
-		fmt.Print(renderAccountUsage(r.acc.Name, r.acc.Email, r.sum, now))
-		fmt.Println()
-	}
-
-	// 错误已经逐账号打印过了：只回一句摘要，别让 main 再刷一遍。
-	if failed > 0 {
-		return i18n.Errorf("usage.failSummary", failed, len(accounts))
-	}
+	fmt.Println(i18n.Trf("usage.parseSource", src))
+	fmt.Print(renderUsage(sum, time.Now()))
+	fmt.Println()
 	return nil
 }

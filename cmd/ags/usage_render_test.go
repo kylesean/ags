@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/kylesean/ags/internal/i18n"
-	"github.com/kylesean/ags/internal/quota"
 )
 
 func f64(v float64) *float64 { return &v }
@@ -83,14 +82,14 @@ func TestHumanizeReset(t *testing.T) {
 func TestWindowLabel(t *testing.T) {
 	pinLang(t, i18n.LangEN)
 	cases := []struct {
-		b    quota.Bucket
+		b    usageBucket
 		want string
 	}{
-		{quota.Bucket{Window: "5h", BucketID: "gemini-5h"}, "Five Hour Limit Remaining"},
-		{quota.Bucket{Window: "weekly", BucketID: "gemini-weekly"}, "Weekly Limit Remaining"},
+		{usageBucket{Window: "5h", BucketID: "gemini-5h"}, "Five Hour Limit Remaining"},
+		{usageBucket{Window: "weekly", BucketID: "gemini-weekly"}, "Weekly Limit Remaining"},
 		// window 缺失时按 bucketId 后缀兜底
-		{quota.Bucket{BucketID: "3p-5h"}, "Five Hour Limit Remaining"},
-		{quota.Bucket{BucketID: "gemini-argon-wtu-weekly"}, "Weekly Limit Remaining"},
+		{usageBucket{BucketID: "3p-5h"}, "Five Hour Limit Remaining"},
+		{usageBucket{BucketID: "gemini-argon-wtu-weekly"}, "Weekly Limit Remaining"},
 	}
 	for _, c := range cases {
 		if got := windowLabel(&c.b); got != c.want {
@@ -103,19 +102,19 @@ func TestWindowLabel(t *testing.T) {
 func TestBucketStatus(t *testing.T) {
 	pinLang(t, i18n.LangEN)
 	now := time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC)
-	if got := bucketStatus(&quota.Bucket{RemainingFraction: f64(0.5)}, now); got != "Quota available" {
+	if got := bucketStatus(&usageBucket{RemainingFraction: f64(0.5)}, now); got != "Quota available" {
 		t.Errorf("有额度 = %q", got)
 	}
-	b := &quota.Bucket{RemainingFraction: f64(0), ResetTime: now.Add(90 * time.Minute).Format(time.RFC3339)}
+	b := &usageBucket{RemainingFraction: f64(0), ResetTime: now.Add(90 * time.Minute).Format(time.RFC3339)}
 	if got := bucketStatus(b, now); got != "Refreshes in 1h 30m" {
 		t.Errorf("归零 = %q", got)
 	}
 	// 归零但没有 resetTime：不能空着，也不能说 available。
-	if got := bucketStatus(&quota.Bucket{RemainingFraction: f64(0)}, now); got != "Refreshes soon" {
+	if got := bucketStatus(&usageBucket{RemainingFraction: f64(0)}, now); got != "Refreshes soon" {
 		t.Errorf("无 resetTime = %q", got)
 	}
 	// 字段缺失必须说 unknown，不能当成 0。
-	if got := bucketStatus(&quota.Bucket{}, now); got != "Quota unknown" {
+	if got := bucketStatus(&usageBucket{}, now); got != "Quota unknown" {
 		t.Errorf("字段缺失 = %q", got)
 	}
 }
@@ -123,7 +122,7 @@ func TestBucketStatus(t *testing.T) {
 // 组标题全大写，与 agy 原生一致。
 func TestGroupTitle(t *testing.T) {
 	pinLang(t, i18n.LangEN)
-	g := quota.Group{DisplayName: "Claude and GPT models"}
+	g := usageGroup{DisplayName: "Claude and GPT models"}
 	if got := groupTitle(g); got != "CLAUDE AND GPT MODELS" {
 		t.Errorf("groupTitle = %q", got)
 	}
@@ -133,7 +132,7 @@ func TestGroupTitle(t *testing.T) {
 // 不排序的话 Go map 迭代顺序会让每次输出都变。
 func TestSortGroupsOrder(t *testing.T) {
 	pinLang(t, i18n.LangEN)
-	in := []quota.Group{
+	in := []usageGroup{
 		{DisplayName: "Gemini 4 Argon"},
 		{DisplayName: "Claude and GPT models"},
 		{DisplayName: "Gemini Models"},
@@ -151,11 +150,11 @@ func TestSortGroupsOrder(t *testing.T) {
 func TestRenderAccountUsage(t *testing.T) {
 	pinLang(t, i18n.LangEN)
 	now := time.Date(2026, 10, 24, 4, 0, 0, 0, time.UTC)
-	sum := &quota.Summary{Groups: []quota.Group{
+	sum := &usageSummary{Groups: []usageGroup{
 		{
 			DisplayName: "Gemini Models",
 			Description: "Models within this group: Gemini Flash, Gemini Pro",
-			Buckets: []quota.Bucket{
+			Buckets: []usageBucket{
 				{BucketID: "gemini-weekly", Window: "weekly", RemainingFraction: f64(0.4744),
 					ResetTime: now.Add(26*time.Hour + 12*time.Minute).Format(time.RFC3339)},
 				{BucketID: "gemini-5h", Window: "5h", RemainingFraction: f64(1)},
@@ -163,16 +162,15 @@ func TestRenderAccountUsage(t *testing.T) {
 		},
 		{
 			DisplayName: "Gemini 4 Argon",
-			Buckets: []quota.Bucket{
+			Buckets: []usageBucket{
 				{BucketID: "gemini-argon-wtu-weekly", Window: "weekly", RemainingFraction: f64(0.02),
 					ResetTime: now.Add(6 * 24 * time.Hour).Format(time.RFC3339)},
 			},
 		},
 	}}
-	out := renderAccountUsage("A", "a@example.com", sum, now)
+	out := renderUsage(sum, now)
 
 	for _, want := range []string{
-		"Account: a@example.com",
 		"GEMINI MODELS",
 		"Models within this group: Gemini Flash, Gemini Pro",
 		"Weekly Limit Remaining",
@@ -198,14 +196,14 @@ func TestRenderAccountUsage(t *testing.T) {
 func TestRenderAccountUsageShowsRefreshWhenEmpty(t *testing.T) {
 	pinLang(t, i18n.LangEN)
 	now := time.Date(2026, 10, 24, 4, 0, 0, 0, time.UTC)
-	sum := &quota.Summary{Groups: []quota.Group{{
+	sum := &usageSummary{Groups: []usageGroup{{
 		DisplayName: "Gemini Models",
-		Buckets: []quota.Bucket{{
+		Buckets: []usageBucket{{
 			BucketID: "gemini-5h", Window: "5h", RemainingFraction: f64(0),
 			ResetTime: now.Add(22 * time.Minute).Format(time.RFC3339),
 		}},
 	}}}
-	out := renderAccountUsage("A", "a@x", sum, now)
+	out := renderUsage(sum, now)
 	if !strings.Contains(out, "Refreshes in 22m") {
 		t.Errorf("归零窗口缺刷新时间:\n%s", out)
 	}
@@ -217,7 +215,7 @@ func TestRenderAccountUsageShowsRefreshWhenEmpty(t *testing.T) {
 // 没有额度组时要说清楚，不能静默打印一个空块。
 func TestRenderAccountUsageEmptyGroups(t *testing.T) {
 	pinLang(t, i18n.LangEN)
-	out := renderAccountUsage("A", "a@x", &quota.Summary{}, time.Now())
+	out := renderUsage(&usageSummary{}, time.Now())
 	// 断言「明确说明找不到」，不绑定具体语言。
 	if !strings.Contains(out, i18n.Tr("usage.noGroups")) {
 		t.Errorf("空汇总 = %q", out)

@@ -1,35 +1,12 @@
 package main
 
 import (
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/kylesean/ags/internal/keyring"
 	"github.com/kylesean/ags/internal/pool"
 )
-
-func healthyUpstream(t *testing.T) *httptest.Server {
-	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"groups":[{"displayName":"Gemini Models","buckets":[
-			{"bucketId":"gemini-5h","remainingFraction":0.9,"resetTime":"2099-01-01T00:00:00Z"},
-			{"bucketId":"gemini-weekly","remainingFraction":0.9,"resetTime":"2099-01-01T00:00:00Z"}]}]}`))
-	}))
-}
-
-func exhaustedUpstream(t *testing.T) *httptest.Server {
-	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"groups":[{"displayName":"Gemini Models","buckets":[
-			{"bucketId":"gemini-5h","remainingFraction":0,"resetTime":"2099-01-01T00:00:00Z"},
-			{"bucketId":"gemini-weekly","remainingFraction":0.9,"resetTime":"2099-01-01T00:00:00Z"}]}]}`))
-	}))
-}
 
 func seedUseAccount(t *testing.T, name string) {
 	t.Helper()
@@ -42,49 +19,83 @@ func seedUseAccount(t *testing.T, name string) {
 	}
 }
 
-// : 有额度时 use 应写入 keyring。
-func TestUseHealthyWritesKeyring(t *testing.T) {
-	t.Setenv("AGS_DATA_DIR", t.TempDir())
-	up := healthyUpstream(t)
-	defer up.Close()
-	seedUseAccount(t, "B")
+func stubStore(t *testing.T) (*keyring.Secret, *bool) {
+	t.Helper()
 	old := storeKeyring
 	t.Cleanup(func() { storeKeyring = old })
 	var got *keyring.Secret
+	called := false
+	storeKeyring = func(sec *keyring.Secret) error { got = sec; called = true; return nil }
+	return got, &called
+}
+
+// 切号写 Keyring 是唯一职责：凭据原样搬过去。
+func TestUseWritesKeyring(t *testing.T) {
+	t.Setenv("AGS_DATA_DIR", t.TempDir())
+	seedUseAccount(t, "B")
+
+	var got *keyring.Secret
+	old := storeKeyring
+	t.Cleanup(func() { storeKeyring = old })
 	storeKeyring = func(sec *keyring.Secret) error { got = sec; return nil }
-	if err := cmdUse([]string{"-upstream", up.URL, "B"}); err != nil {
+
+	if err := cmdUse([]string{"B"}); err != nil {
 		t.Fatalf("cmdUse: %v", err)
 	}
 	if got == nil || got.Token.AccessToken != "AT" {
-		t.Fatalf("未写入 keyring，got %+v", got)
+		t.Fatalf("未写入 keyring: %+v", got)
 	}
 }
 
-// : 无额度时 use 应拒绝（除非 --force），且不写 keyring。
-func TestUseExhaustedRefuses(t *testing.T) {
+// 过期 token 照写，不续期：v0.10 起没有任何刷新代码路径，
+// 续期由官方 agy 自己完成。这条断言把「不该出现的网络行为」钉在结果上。
+func TestUseWritesExpiredTokenVerbatim(t *testing.T) {
 	t.Setenv("AGS_DATA_DIR", t.TempDir())
-	up := exhaustedUpstream(t)
-	defer up.Close()
-	seedUseAccount(t, "B")
+	a := &pool.Account{
+		Name: "B", Email: "b@x", AccessToken: "STALE",
+		RefreshToken: "rt", Expiry: time.Now().Add(-24 * time.Hour),
+	}
+	if err := pool.Save(a); err != nil {
+		t.Fatal(err)
+	}
+
+	var got *keyring.Secret
 	old := storeKeyring
 	t.Cleanup(func() { storeKeyring = old })
-	called := false
-	storeKeyring = func(sec *keyring.Secret) error { called = true; return nil }
-	// 断言「拒绝」这个行为，不绑定具体措辞（文案随语言变化）。
-	err := cmdUse([]string{"-upstream", up.URL, "B"})
-	if err == nil {
-		t.Fatal("应拒绝耗尽账号")
+	storeKeyring = func(sec *keyring.Secret) error { got = sec; return nil }
+
+	if err := cmdUse([]string{"B"}); err != nil {
+		t.Fatalf("cmdUse: %v", err)
 	}
-	if !strings.Contains(err.Error(), "B") {
-		t.Errorf("错误里应点名账号: %v", err)
+	if got == nil || got.Token.AccessToken != "STALE" {
+		t.Fatalf("应原样写入过期 token，got %+v", got)
+	}
+}
+
+// 参数错误必须拒绝，且不许碰 Keyring。
+func TestUseRejectsBadArgs(t *testing.T) {
+	t.Setenv("AGS_DATA_DIR", t.TempDir())
+	seedUseAccount(t, "B")
+
+	called := false
+	old := storeKeyring
+	t.Cleanup(func() { storeKeyring = old })
+	storeKeyring = func(sec *keyring.Secret) error { called = true; return nil }
+
+	for _, args := range [][]string{{}, {"A", "B"}, {"-force", "B"}} {
+		if err := cmdUse(args); err == nil {
+			t.Errorf("args=%v 应报错", args)
+		}
 	}
 	if called {
-		t.Fatalf("拒绝时不应写 keyring")
+		t.Fatal("参数错误时不应写 keyring")
 	}
-	if err := cmdUse([]string{"-upstream", up.URL, "-force", "B"}); err != nil {
-		t.Fatalf("--force 应强行切换，got %v", err)
-	}
-	if !called {
-		t.Fatalf("--force 应写入 keyring")
+}
+
+// 池里没有这个账号要报错，不能静默成功。
+func TestUseUnknownAccountFails(t *testing.T) {
+	t.Setenv("AGS_DATA_DIR", t.TempDir())
+	if err := cmdUse([]string{"nope"}); err == nil {
+		t.Fatal("未知账号应报错")
 	}
 }

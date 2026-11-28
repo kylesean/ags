@@ -271,7 +271,7 @@ func cmdStatus(args []string) error {
 	}
 
 	printRestartHint := func() {
-		if st, err := readDaemonState(defaultDaemonStatePath()); err == nil {
+		if st, err := readSelectionState(defaultSelectionStatePath()); err == nil {
 			if hint := pendingRestartHint(email, st); hint != "" {
 				fmt.Printf("\n%s\n", hint)
 			}
@@ -302,12 +302,8 @@ func cmdStatus(args []string) error {
 	nameW += 2 // 列间距
 
 	for _, a := range accounts {
-		extra := ""
-		if !a.CooldownUntil.IsZero() && time.Now().Before(a.CooldownUntil) {
-			extra = " [" + i18n.Tr("common.cooling") + "]"
-		}
 		fmt.Println(i18n.Trf("status.accountLine",
-			term.PadRight(a.Name, nameW), a.Email, fmtExpiry(a.Expiry), extra))
+			term.PadRight(a.Name, nameW), a.Email, fmtExpiry(a.Expiry), ""))
 	}
 	dir, _ := pool.Dir()
 	fmt.Printf("\n%s\n", i18n.Trf("status.poolDir", dir))

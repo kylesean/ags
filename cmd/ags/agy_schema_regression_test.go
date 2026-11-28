@@ -29,34 +29,6 @@ func stubAgyKeyring(t *testing.T) {
 	t.Cleanup(func() { keyringCurrent = old })
 }
 
-// RED: 池空时 serve 用 keyring 那份凭据回落，agy 格式也必须能起来。
-func TestResolveCandidatesAcceptsAgyKeyringCredential(t *testing.T) {
-	t.Setenv("AGS_DATA_DIR", t.TempDir())
-	stubAgyKeyring(t)
-
-	cands, err := resolveCandidates("")
-	if err != nil {
-		t.Fatalf("resolveCandidates: %v", err)
-	}
-	if len(cands) != 1 {
-		t.Fatalf("候选数 = %d，want 1", len(cands))
-	}
-	a := cands[0]
-	if a.Email != "agy@example.com" {
-		t.Errorf("Email = %q", a.Email)
-	}
-	if a.RefreshToken != "rt-agy" || a.AccessToken != "at-agy" {
-		t.Errorf("token 没取到: %+v", a)
-	}
-	// 没有 id_token 就没有 aud；留空让 token.Refresh 回落到内置 client_id。
-	if a.ClientID != "" {
-		t.Errorf("ClientID = %q，应为空", a.ClientID)
-	}
-	if !a.KeyringFallback {
-		t.Error("应标记为 keyring 回落，避免被落盘成真实账号")
-	}
-}
-
 // RED: add 是「agy 登录 → ags add」那条回退路的落点，必须吃得下同一份凭据。
 func TestCmdAddAcceptsAgyCredential(t *testing.T) {
 	t.Setenv("AGS_DATA_DIR", t.TempDir())

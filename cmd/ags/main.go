@@ -1,10 +1,10 @@
 // ags — Antigravity (agy) 多账号切换器。
 //
-// 核心能力：
+// 核心能力（v0.10 起）：本地账号池 + Keyring 切换，不发任何 Google API 请求。
 //   - 账号池私有持久化（目录 0700、文件 0600）
-//   - 支持独立 OAuth 登录与系统 Keyring 凭据捕获
-//   - 拦截探针支持网络协议与线格式分析
-//   - 透传代理负责身份注入、协议信封双向改写与额度耗尽自动切号
+//   - 从系统 Keyring 捕获官方 agy 已签发的凭据（ags add）
+//   - 一条命令把池里的账号写回 Keyring（ags use / ags）
+//   - 额度只解析 agy 自己打印的文本（ags usage），不自己查
 //   - 终端界面支持中/英/日三语，按 locale 自动选择
 package main
 
@@ -45,10 +45,6 @@ func main() {
 
 	var err error
 	switch cmd {
-	case "probe":
-		err = cmdProbe(ctx, args)
-	case "login":
-		err = cmdLogin(ctx, args)
 	case "add":
 		err = cmdAdd(args)
 	case "list":
@@ -61,10 +57,6 @@ func main() {
 		err = cmdUsage(args)
 	case "use":
 		err = cmdUse(args)
-	case "daemon":
-		err = cmdDaemon(ctx, args)
-	case "serve":
-		err = cmdServe(ctx, args)
 	case "tui":
 		err = cmdTUI(ctx, args)
 	case "-h", "--help", "help":

@@ -82,14 +82,29 @@ func TestUsageTextSwitch(t *testing.T) {
 		t.Errorf("英文帮助缺 Usage: %q", en)
 	}
 
-	// 帮助里必须列出全部子命令，否则用户找不到入口。
-	for _, cmd := range []string{"probe", "login", "add", "list", "status", "drop", "usage", "use", "daemon", "serve", "tui"} {
+	// 帮助里必须列出全部现存子命令，否则用户找不到入口。
+	for _, cmd := range []string{"add", "list", "status", "drop", "usage", "use"} {
 		if !strings.Contains(zh, cmd) {
 			t.Errorf("中文帮助缺子命令 %q", cmd)
 		}
 		if !strings.Contains(en, cmd) {
 			t.Errorf("英文帮助缺子命令 %q", cmd)
 		}
+	}
+
+	// v0.10 砍掉的子命令不许再出现在帮助里 —— 否则用户会去敲一个不存在的命令。
+	for _, gone := range []string{"probe", "login", "daemon", "serve"} {
+		if strings.Contains(zh, gone) {
+			t.Errorf("中文帮助仍提到已删除的 %q", gone)
+		}
+		if strings.Contains(en, gone) {
+			t.Errorf("英文帮助仍提到已删除的 %q", gone)
+		}
+	}
+
+	// 额度改由官方客户端查询，帮助必须给出正确用法。
+	if !strings.Contains(zh, `agy -p "/usage"`) {
+		t.Error("中文帮助缺 agy -p \"/usage\" 用法")
 	}
 }
 
@@ -100,7 +115,7 @@ func TestUsageTextAllLanguagesWellFormed(t *testing.T) {
 		if strings.Count(body, "\n") < 10 {
 			t.Errorf("%s 的帮助太短，可能没写完:\n%s", lang, body)
 		}
-		for _, cmd := range []string{"serve", "usage", "login"} {
+		for _, cmd := range []string{"usage", "add", "use"} {
 			if !strings.Contains(body, cmd) {
 				t.Errorf("%s 的帮助缺子命令 %q", lang, cmd)
 			}
