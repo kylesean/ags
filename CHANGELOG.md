@@ -3,7 +3,47 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [v0.10.0] - 2026-11-28
+
+**破坏性变更**：`ags` 收缩为纯本地账号切换器，不再访问任何 Google API。
+
+### Removed
+- **额度查询**：`internal/quota` 整包删除，`ags usage` 不再自己请求
+  `retrieveUserQuotaSummary` / `loadCodeAssist`。
+- **反向代理与托管模式**：`internal/proxy`、`internal/cloudcode`、`ags serve`、
+  `ags daemon`、`ags`（托管入口）一并删除。这条路径会改写 Authorization、
+  伪装 User-Agent、替 agy 转发流量。
+- **`ags login`**：自带 OAuth 流程，内置 Antigravity 的 client_id 换 token ——
+  正是 ToS 第 6 条点名的「third-party software … with Antigravity OAuth」。
+- **`ags probe`**：抓包探针依赖代理栈，随代理一起删除。
+- **额度相关状态**：`Account` 上的 `QuotaExhausted` / `CooldownUntil` /
+  `LastQuotaCheck` / `CooldownCause` 与 `internal/pool/picker.go` 全部移除。
+
+### Added
+- **`ags usage [-file PATH]`**：解析 `agy -p "/usage" --output-format json` 的输出，
+  渲染成与原 `ags usage` 相同的分组进度条。不读凭据、不联网，管道可用：
+  `agy -p "/usage" --output-format json | ags usage`。
+- **`ags`（裸命令）改为账号选择器**：列池 → 选编号或名字 → 写 Keyring；
+  `ags <agy 参数>` 仍然原样透传。
+- 解析器同时认 snake_case（agy 的 `remaining_fraction` / `reset_time`）与
+  camelCase（上游旧格式），蛇形优先。
+
+### Changed
+- `ags use <name>` 变为纯本地操作：不验额度、不续期、不联网。过期 token 原样
+  写入，由 agy 自己续期。`--force` / `-quota-threshold` / `-upstream` / `-timeout`
+  随之移除。
+- 帮助文案（中/英/日）重写为 v0.10 的命令集；`lang_regression_test` 现在同时
+  断言「已删除的子命令不许再出现在帮助里」。
+- README（中/英）重写：新增 v0.10 范围变更提示、合规边界表与迁移说明。
+
+### Fixed
+- 选择器里主动取消（回车/EOF）不再返回错误码，改为退出码 0。
+- `ags usage` 在 stdin 是终端时报错并给出用法，而不是静默阻塞等输入。
+
+### Migration
+- 升级后 `serve` / `daemon` / `login` / `probe` 会报「未知命令」：这是预期行为。
+- 需要旧功能请使用 `v0.9.7`。
+- 新号入池改为：官方 `agy` 登录 → `ags add <name>`。
 
 ## [v0.9.7] - 2026-11-11
 

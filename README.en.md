@@ -2,138 +2,135 @@
 
 [中文](README.md) | **English**
 
-Multi-account switcher for `agy`: keep several Google accounts in a local pool; the daemon rewrites the system Keyring to whichever account still has quota. Stock `agy`, used as usual.
+Multi-account switcher for `agy`: keep several Google accounts in a local pool and point the system Keyring at the one you want. Stock `agy`, used as usual.
+
+> ## ⚠️ v0.10 scope change (read this first)
+>
+> This release **removes all quota-query capabilities**, along with the reverse proxy, managed (`daemon`) mode, `serve`, the `probe` interceptor and the built-in `login` OAuth flow that depended on them.
+>
+> Why: all of those had to reach Antigravity's internal endpoints and reuse its OAuth client. The official Additional Terms of Service, section 6, says that plainly (see [Compliance](#compliance)).
+>
+> **`ags` now makes zero Google API requests.** It only moves credentials around locally.
+>
+> After upgrading, `ags serve` / `ags daemon` / `ags login` / `ags probe` will report "unknown command" — that is not a bug. If you need the old features, stay on `v0.9.7`.
 
 ## Install
 
 ```sh
-# One-liner (Linux / macOS, recommended)
+# One-liner (Linux / macOS)
 curl -fsSL https://raw.githubusercontent.com/kylesean/ags/main/install.sh | sh
 
 # Go toolchain
 go install github.com/kylesean/ags/cmd/ags@latest
 
-# Prebuilt archives: download from GitHub Releases and drop into PATH
-# Windows users: grab the zip from Releases
+# Prebuilt archives: grab the one for your OS/arch from GitHub Releases (Windows: zip)
 ```
 
-**Termux (Android)**: the install script detects Termux, downloads the `android/arm64` archive, and installs it to `$PREFIX/bin`. Termux has no desktop Secret Service, so `ags` automatically falls back to agy's local credential file `~/.gemini/antigravity-cli/antigravity-oauth-token` (override with `AGY_TOKEN_FILE`).
+**Termux (Android)**: the installer detects Termux. Without a desktop Secret Service, `ags` falls back to agy's local credential file `~/.gemini/antigravity-cli/antigravity-oauth-token` (override with `AGY_TOKEN_FILE`).
 
 ## Languages
 
-Terminal output is available in Simplified Chinese / English / Japanese,
-selected automatically from your locale:
-
 ```sh
-ags                 # follows LANG / LC_ALL
+ags                 # follow LANG / LC_ALL
 ags -lang en        # force English
 AGS_LANG=ja ags     # force Japanese
 ```
 
-Other languages fall back to Chinese. Tables align by visual width (CJK takes
-two columns) and shrink to fit narrow terminals.
+Anything else falls back to Chinese.
 
 ## Quickstart
 
-Pool your accounts once:
+### 1. Fill the pool (once per account)
+
+Credentials must be issued by the **official client** — `ags` no longer performs logins:
 
 ```sh
-ags login A && ags login B   # Standalone OAuth login into the pool
-# Or: log in a account in agy first, then ags add <name> to capture the current Keyring
+agy                 # sign in to account A with stock agy (browser consent, as usual)
+ags add A           # capture the credentials agy just wrote into the Keyring
+
+agy                 # sign out / sign in to account B inside agy
+ags add B
 ```
 
-Then pick one of the two modes (don't run both):
+Both accounts now live in the local pool; no repeated logins needed.
 
-### Mode 1 (recommended): `ags` managed
+### 2. Switch accounts day to day
 
 ```sh
-ags
+ags list            # what is in the pool, and which one is current
+ags use B           # write B's credentials into the system Keyring
+ags                 # or open the picker and press enter on one
 ```
 
-Starts the local Gateway and launches `agy`. When the current account runs out of quota, `ags` **syncs the Keyring and restarts agy automatically** — no manual step; use `/resume` to restore a session.
-
-### Mode 2: `ags daemon` + stock `agy`
-
-```sh
-# Terminal A: stay on duty
-ags daemon
-
-# Terminal B: launch stock agy, use it normally
-agy
-```
-
-The daemon rewrites the Keyring to an account that still has quota, but it does **not** restart agy. When quota runs out, the AI reply shows an error; confirm the switch line in terminal A (or run `ags status`), restart `agy` in terminal B, then `/resume`.
-
-### Which mode?
-
-| | Mode 1 `ags` | Mode 2 `ags daemon` |
-|---|---|---|
-| Restart agy after switching | **automatic** | manual |
-| agy UI | shows "Enterprise Gateway", no email | stock, identity visible |
-| Native `/usage` | taken over by the gateway | available |
-
-**Why Mode 1 hides the identity**: `ags` injects `AGY_LLM_GATEWAY_URL` into `agy`, which then assumes it is talking to an enterprise gateway and renders the identity as empty (it expects the gateway to supply it). That is agy's own behaviour for enterprise gateway mode and does not affect functionality — `ags` prints the active account at startup and `ags usage` still reports real quota.
-
-Pick Mode 2 for the stock UI, Mode 1 to avoid manual restarts.
-
-## Switching accounts
-
-- **Automatic**: Mode 1 switches and restarts agy for you; Mode 2 syncs the Keyring only, so you restart agy yourself.
-- **Switch manually right away**:
-
-  ```sh
-  ags list            # Show account names and the current ●
-  ags use B           # Verify quota, then switch the Keyring to B; refuses if exhausted
-  ags use --force B   # Switch regardless of quota
-  ```
-
-  Restart `agy` after switching (`/resume` to restore a session).
-- **Inspect**: `ags status` shows the current Keyring identity and whether a restart is needed.
+Restart `agy` afterwards (`/resume` restores an interactive session).
 
 ## Quota
 
+`ags` does not query quota. **The official client asks; `ags` only renders its output:**
+
 ```sh
-ags usage            # grouped progress bars: 5h / weekly / Argon
-ags usage -compact   # one-line table, for scripts
+# pipe
+agy -p "/usage" --output-format json | ags usage
+
+# or keep it on disk first
+agy -p "/usage" --output-format json > u.json
+ags usage -file u.json
 ```
 
-Styled after agy's native `/usage`: group names, the `Models within this group:` line,
-`[████░░░░] 47.44%` bars, and `Quota available` / `Refreshes in 26h 12m`.
+Inside an interactive session you can also just type `/usage` in agy.
 
 ## Commands
 
-| Command       | Description                                              |
-| ------------- | -------------------------------------------------------- |
-| `ags login`  | Standalone OAuth login into the pool (**first choice for a new account**; `login [-email m@g] <name>`) |
-| `ags add`    | Import current Keyring credentials (use when already signed in via agy) |
-| `ags list` / `status` / `drop` / `usage` | List / inspect / remove / quota-check accounts |
-| `ags use B`  | Verify quota, then switch the Keyring to B (`--force` overrides) |
-| `ags daemon` | Foreground loop: poll quotas and sync the Keyring (restart agy yourself) |
-| `ags serve`  | Start the reverse proxy only, without launching agy (advanced) |
-| `ags probe`  | Intercepting probe to inspect agy↔upstream wire format (debugging) |
-| `ags`        | Managed mode: start the Gateway, launch and auto-restart `agy` |
+| Command | Description |
+| --- | --- |
+| `ags` | Account picker: list the pool → pick one → write the Keyring |
+| `ags <agy flags>` | Pass straight through to agy (e.g. `ags --print 'hi'`, `ags -c`) |
+| `ags add <name>` | Capture current Keyring credentials into the pool (sign in with stock agy first) |
+| `ags list` | List pool accounts |
+| `ags status` | Current Keyring identity and pool state |
+| `ags use <name>` | Write a pool account into the Keyring (offline) |
+| `ags drop <name>` | Remove an account from the pool |
+| `ags usage [-file PATH]` | Parse `agy -p "/usage"` JSON (offline) |
 
 ## Common options
 
 ```sh
-ags -quota-threshold 0.01          # Managed mode: switch early below this; default 0 (empty only)
-ags daemon -quota-interval 5m      # Poll interval, default 3m (±25% jitter)
-ags daemon -quota-threshold 0.01   # Daemon: switch early below this
-ags daemon -account A              # Watch a single account
-ags use -force C                   # Switch regardless of quota
-ags -sync-keyring=false            # TUI: never touch Keyring, no auto-restart
-ags --print 'hi'                   # agy flags pass through (-- also works)
+ags -lang en                       # switch language (en / zh / ja)
+ags --print 'hi'                   # agy flags pass straight through (also after --)
+ags usage -file u.json             # read from a file; without -file it reads stdin
 ```
+
+## Compliance
+
+Google Antigravity Additional Terms of Service, section 6:
+
+> Using third party software, tools, or services to access the Service (e.g. using OpenClaw with Antigravity OAuth) is a breach of this Agreement. Such actions may be grounds for suspension or termination of your Antigravity and/or Gemini CLI accounts.
+
+`v0.10` is designed to stay inside that line: **it never uses Antigravity's OAuth to reach any Google endpoint.**
+
+| Action | Network? |
+| --- | --- |
+| `ags` (picker) / `add` / `list` / `status` / `drop` / `use` | **No** — local pool and system Keyring only |
+| `ags usage` | **No** — it only parses text you feed it |
+| `ags <agy flags>` | agy itself goes online (it is the official client) |
+
+The only remaining argument is about multi-account rotation itself; that is no longer something the tool does technically — but at least this tool no longer touches any Google API.
 
 ## Notes
 
 - Restart `agy` after every switch (it reads the Keyring once at startup and caches it); resume interactive sessions with `/resume`.
-- Pool dir `0700`, credential files `0600`; rotate accounts in compliance with platform terms.
-- Without a desktop Secret Service (Termux / headless servers), `ags` falls back to agy's local credential file; `ags login` skips launching a browser when `DISPLAY` is unset — just open the printed URL yourself.
+- Expired tokens are written to the Keyring as-is: `agy` is the official client and refreshes them itself. If the refresh token is dead too, sign in again with `agy`, then `ags drop <name>` and `ags add <name>`.
+- Pool dir `0700`, credential files `0600`.
+- Without a desktop Secret Service, `ags` falls back to agy's local credential file.
 
 ## Development
 
 ```sh
 go build ./...
-go test -race ./...
+go vet ./...
+go test ./...
 ```
+
+## Credits
+
+The quota-query, reverse-proxy and managed modes came from the earlier design; `v0.10` removes them wholesale because of the terms risk. The historical implementation remains available under the `v0.9.7` tag.
