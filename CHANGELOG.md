@@ -3,14 +3,18 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [v0.10.2] - 2026-12-24
+
+### Added
+- **原始凭据 JSON 无损透传**：`ags add` 入池时额外保存原始凭据 JSON（`raw_secret`）与来源 Keyring 槽位（`keyring_account`），`ags use` 切号时原样压缩写回原槽位，避免未来 `agy` 升级新增未知字段时被静默丢弃（旧池文件仍向后兼容）。
+- **`AGY_KEYRING_USER` 环境变量覆盖**：若未来 `agy` 再次调整 Keyring 账号名，用户可通过环境变量临时指定槽位而无需等待发版。
 
 ### Fixed
-- **兼容 agy 1.6.1 的 keyring 凭据**：agy 1.6.1 把凭据改存到
+- **兼容 agy 1.6.1 的 keyring 凭据**（#3，感谢 @frederick-wang）：agy 1.6.1 把凭据改存到
   `service=gemini / username=antigravity-unified`，并新增 `unified` 字段。
   此前 `ags add` 会报 keyring 中没有 `username=antigravity` 条目。
   现在读取优先查 `antigravity-unified`，找不到时回落旧的 `antigravity`
-  条目；写回按凭据的 `unified` 标记选择对应槽位，并在池中保留
+  条目；写回按凭据来源槽位或 `unified` 标记选择对应账号，并在池中保留
   `id_token_email` 与 `unified`（同时兼容旧池账号切号时回填
   `id_token_email`），避免切号后丢字段；当环境已存在 `antigravity-unified`
   而尝试切回旧格式账号时会明确报错提示重新入池，避免静默失效。降级文件路径

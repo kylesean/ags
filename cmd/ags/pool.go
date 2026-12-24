@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"strings"
@@ -45,18 +46,25 @@ func cmdAdd(args []string) error {
 		return i18n.Errorf("add.emailDup", email, existing.Name, existing.Name)
 	}
 
+	var rawSecret json.RawMessage
+	if trimmed := strings.TrimSpace(sec.RawJSON); trimmed != "" && json.Valid([]byte(trimmed)) {
+		rawSecret = json.RawMessage(trimmed)
+	}
+
 	a := &pool.Account{
-		Name:         name,
-		Email:        email,
-		ClientID:     sec.ClientID(),
-		AddedAt:      time.Now().UTC(),
-		AccessToken:  sec.Token.AccessToken,
-		RefreshToken: sec.Token.RefreshToken,
-		Expiry:       sec.Token.Expiry.Time,
-		IDToken:      sec.IDToken,
-		IDTokenEmail: sec.IDTokenEmail,
-		AuthMethod:   sec.AuthMethod,
-		Unified:      sec.Unified,
+		Name:           name,
+		Email:          email,
+		ClientID:       sec.ClientID(),
+		AddedAt:        time.Now().UTC(),
+		AccessToken:    sec.Token.AccessToken,
+		RefreshToken:   sec.Token.RefreshToken,
+		Expiry:         sec.Token.Expiry.Time,
+		IDToken:        sec.IDToken,
+		IDTokenEmail:   sec.IDTokenEmail,
+		AuthMethod:     sec.AuthMethod,
+		Unified:        sec.Unified,
+		RawSecret:      rawSecret,
+		KeyringAccount: sec.SourceAccount,
 	}
 	if err := pool.Save(a); err != nil {
 		return err

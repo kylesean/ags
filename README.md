@@ -103,7 +103,7 @@ ags --print 'hi'                   # agy 参数直接透传（`--` 之后也行�
 - 切换后必须重启 `agy` 生效（`agy` 启动时读一次 Keyring 并缓存），交互式会话用 `/resume` 恢复。
 - 过期 token 会被原样写入 Keyring：`agy` 是官方客户端，它自己会续期。若 refresh token 也已失效，重新用 `agy` 登录，然后 `ags drop <name>` 再 `ags add <name>`。
 - 账号池目录 `0700`、凭据文件 `0600`。
-- 无桌面 Secret Service 的环境自动降级到 agy 的本地凭据文件。
+- 无桌面 Secret Service 的环境自动降级到 agy 的本地凭据文件；若未来 `agy` 再次变更 Keyring 账号名，可通过 `AGY_KEYRING_USER` 临时覆盖。
 
 ## 开发
 

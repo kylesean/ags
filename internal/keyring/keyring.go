@@ -5,6 +5,7 @@
 package keyring
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -38,12 +39,22 @@ var setSecret = kr.Set
 // getSecret 可注入，测试不得读真实系统 Keyring。
 var getSecret = kr.Get
 
+// customKeyringUser 返回环境变量 AGY_KEYRING_USER 指定的自定义 keyring 账号名。
+// agy 未来若再次改动 keyring username，用户无需等待 ags 发版即可临时覆盖。
+func customKeyringUser() string {
+	return strings.TrimSpace(os.Getenv("AGY_KEYRING_USER"))
+}
+
 // keyringReachable 报告 Secret Service 后端是否可达。
 // 取到值（nil）或条目不存在（ErrNotFound）都说明后端可达；其余错误视为
 // 后端不可达（Termux / 无头服务器无 DBus Secret Service）。
 // 只有后端不可达时才允许降级到本地 token 文件。
 func keyringReachable() bool {
-	_, err := getSecret(Service, UsernameUnified)
+	probeUser := UsernameUnified
+	if cu := customKeyringUser(); cu != "" {
+		probeUser = cu
+	}
+	_, err := getSecret(Service, probeUser)
 	return err == nil || errors.Is(err, kr.ErrNotFound)
 }
 
@@ -75,16 +86,30 @@ func fallbackPath() string {
 	return paths[0]
 }
 
-// readFallback 按优先级读取本地降级凭据文件。
-func readFallback() (string, bool) {
-	for _, p := range fallbackPaths() {
+// readFallbackWithSource 按优先级读取本地降级凭据文件，并推断对应的槽位名。
+func readFallbackWithSource() (raw string, sourceAccount string, ok bool) {
+	explicit := os.Getenv("AGY_TOKEN_FILE") != ""
+	for i, p := range fallbackPaths() {
 		data, err := os.ReadFile(p)
 		if err != nil || strings.TrimSpace(string(data)) == "" {
 			continue
 		}
-		return strings.TrimSpace(string(data)), true
+		if !explicit {
+			if i == 0 {
+				sourceAccount = UsernameUnified
+			} else {
+				sourceAccount = Username
+			}
+		}
+		return strings.TrimSpace(string(data)), sourceAccount, true
 	}
-	return "", false
+	return "", "", false
+}
+
+// readFallback 按优先级读取本地降级凭据文件。
+func readFallback() (string, bool) {
+	raw, _, ok := readFallbackWithSource()
+	return raw, ok
 }
 
 // writeFallbackPath 按凭据格式选择降级写入路径，与 Keyring 槽位策略保持一致。
@@ -128,6 +153,33 @@ func writeFallback(path string, raw []byte) error {
 	return os.Chmod(path, 0o600)
 }
 
+// marshalSecret 准备要写入 Keyring / 降级文件的紧凑 JSON。
+// 若凭据携带有效的 RawJSON，优先原样压缩写回，保留 agy 未来新增的任何未知字段；
+// 否则按结构体序列化（兼容旧池文件或直接构造 Secret 的调用方）。
+func marshalSecret(sec *Secret) ([]byte, error) {
+	if trimmed := strings.TrimSpace(sec.RawJSON); trimmed != "" {
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, []byte(trimmed)); err == nil {
+			return buf.Bytes(), nil
+		}
+	}
+	return json.Marshal(sec)
+}
+
+// targetKeyringUser 决定本次写入使用的 Keyring 账号槽位。
+func targetKeyringUser(sec *Secret) string {
+	if cu := customKeyringUser(); cu != "" {
+		return cu
+	}
+	if src := strings.TrimSpace(sec.SourceAccount); src != "" {
+		return src
+	}
+	if sec.Unified {
+		return UsernameUnified
+	}
+	return Username
+}
+
 // Store 将完整凭据写回 agy 使用的存储：优先 Keyring；仅当 Secret Service
 // 后端不可达时才降级写本地 token 文件。后端可达却写失败属于真实错误，如实上报。
 // 调用方负责在写入后重启 agy，使进程重新读取凭据。
@@ -135,17 +187,18 @@ func Store(sec *Secret) error {
 	if sec == nil {
 		return i18n.Errorf("keyring.nilSecret")
 	}
-	raw, err := json.Marshal(sec)
+	raw, err := marshalSecret(sec)
 	if err != nil {
 		return i18n.Errorf("keyring.marshalFail", err)
 	}
-	user := Username
-	if sec.Unified {
-		user = UsernameUnified
-	} else if s, gerr := getSecret(Service, UsernameUnified); gerr == nil && strings.TrimSpace(s) != "" {
-		// agy 1.6+ 优先读取 antigravity-unified；若该槽位已存在却把旧凭据写进
-		// antigravity，切号会被新槽位遮蔽导致静默失效。
-		return i18n.Errorf("keyring.unifiedShadowed", UsernameUnified)
+	user := targetKeyringUser(sec)
+	writingLegacy := customKeyringUser() == "" && user == Username
+	if writingLegacy {
+		if s, gerr := getSecret(Service, UsernameUnified); gerr == nil && strings.TrimSpace(s) != "" {
+			// agy 1.6+ 优先读取 antigravity-unified；若该槽位已存在却把旧凭据写进
+			// antigravity，切号会被新槽位遮蔽导致静默失效。
+			return i18n.Errorf("keyring.unifiedShadowed", UsernameUnified)
+		}
 	}
 	if err := setSecret(Service, user, string(raw)); err == nil {
 		return nil
@@ -154,10 +207,10 @@ func Store(sec *Secret) error {
 		return i18n.Errorf("keyring.writeFail", err)
 	}
 	// 后端不可达：降级写 agy 本地 token 文件。
-	if !sec.Unified && unifiedFallbackExists() {
+	if writingLegacy && unifiedFallbackExists() {
 		return i18n.Errorf("keyring.unifiedShadowed", unifiedTokenFile)
 	}
-	if fb := writeFallbackPath(sec.Unified); fb != "" {
+	if fb := writeFallbackPath(user == UsernameUnified || sec.Unified); fb != "" {
 		if werr := writeFallback(fb, raw); werr == nil {
 			return nil
 		}
@@ -227,6 +280,14 @@ type Secret struct {
 
 	// Unified 标记 agy 1.6+ 统一认证凭据；写回时需写入 antigravity-unified 槽位。
 	Unified bool `json:"unified,omitempty"`
+
+	// RawJSON 保留从 Keyring / 降级文件读出的原始凭据 JSON（不参与 Secret 序列化），
+	// 供账号池原样存档并在切号时无损写回，避免 agy 新增未知字段被静默丢弃。
+	RawJSON string `json:"-"`
+
+	// SourceAccount 记录凭据来源的 Keyring 账号名（如 antigravity-unified / antigravity），
+	// 仅内存携带，不参与 Secret 序列化。
+	SourceAccount string `json:"-"`
 }
 
 // Claims 是 id_token JWT payload 的最小可解子集。
@@ -251,34 +312,58 @@ func (c Claims) Audience() string {
 	return ""
 }
 
-// Raw 取出原始凭据 JSON：优先 Secret Service；仅当后端不可达时回落
-// agy 本地 token 文件。后端可达但无条目/条目为空一律如实报错，不回落到文件。
-func Raw() (string, error) {
+// rawWithSource 取出原始凭据 JSON 与其来源槽位名：优先 Secret Service；
+// 仅当后端不可达时回落 agy 本地 token 文件。后端可达但无条目/条目为空一律如实报错。
+func rawWithSource() (string, string, error) {
+	if cu := customKeyringUser(); cu != "" {
+		s, err := getSecret(Service, cu)
+		if err == nil {
+			if strings.TrimSpace(s) == "" {
+				return "", "", i18n.Errorf("keyring.emptyEntry")
+			}
+			return s, cu, nil
+		}
+		if errors.Is(err, kr.ErrNotFound) {
+			return "", "", i18n.Errorf("keyring.noEntry", Service, cu)
+		}
+		if raw, _, ok := readFallbackWithSource(); ok {
+			return raw, cu, nil
+		}
+		return "", "", i18n.Errorf("keyring.readFail", err)
+	}
+
 	s, err := getSecret(Service, UsernameUnified)
 	if err == nil {
 		if strings.TrimSpace(s) == "" {
-			return "", i18n.Errorf("keyring.emptyEntry")
+			return "", "", i18n.Errorf("keyring.emptyEntry")
 		}
-		return s, nil
+		return s, UsernameUnified, nil
 	}
 	if errors.Is(err, kr.ErrNotFound) {
 		// 兼容旧版 agy：unified 条目不存在时再查 legacy 账号。
 		s, err = getSecret(Service, Username)
 		if err == nil {
 			if strings.TrimSpace(s) == "" {
-				return "", i18n.Errorf("keyring.emptyEntry")
+				return "", "", i18n.Errorf("keyring.emptyEntry")
 			}
-			return s, nil
+			return s, Username, nil
 		}
 		if errors.Is(err, kr.ErrNotFound) {
-			return "", i18n.Errorf("keyring.noEntry", Service, UsernameUnified)
+			return "", "", i18n.Errorf("keyring.noEntry", Service, UsernameUnified)
 		}
 	}
 	// 后端不可达：降级读 agy 本地 token 文件。
-	if raw, ok := readFallback(); ok {
-		return raw, nil
+	if raw, src, ok := readFallbackWithSource(); ok {
+		return raw, src, nil
 	}
-	return "", i18n.Errorf("keyring.readFail", err)
+	return "", "", i18n.Errorf("keyring.readFail", err)
+}
+
+// Raw 取出原始凭据 JSON：优先 Secret Service；仅当后端不可达时回落
+// agy 本地 token 文件。后端可达但无条目/条目为空一律如实报错，不回落到文件。
+func Raw() (string, error) {
+	raw, _, err := rawWithSource()
+	return raw, err
 }
 
 // Parse 解析凭据 JSON。
@@ -290,6 +375,7 @@ func Parse(raw string) (*Secret, error) {
 	if sec.Token.AccessToken == "" && sec.Token.RefreshToken == "" {
 		return nil, i18n.Errorf("keyring.tokensEmpty")
 	}
+	sec.RawJSON = strings.TrimSpace(raw)
 	return &sec, nil
 }
 
@@ -334,7 +420,7 @@ func (s *Secret) Email() (string, error) {
 // Current 一步拿到「解析后的凭据 + 邮箱」。
 // 任一环节失败都会返回 err，但不会写任何东西。
 func Current() (*Secret, string, error) {
-	raw, err := Raw()
+	raw, src, err := rawWithSource()
 	if err != nil {
 		return nil, "", err
 	}
@@ -342,6 +428,10 @@ func Current() (*Secret, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	if src == "" && sec.Unified {
+		src = UsernameUnified
+	}
+	sec.SourceAccount = src
 	email, err := sec.Email()
 	if err != nil {
 		return nil, "", err

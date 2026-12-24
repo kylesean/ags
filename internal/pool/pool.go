@@ -34,10 +34,12 @@ type Account struct {
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token"`
 	Expiry       time.Time `json:"expiry"`
-	IDToken      string    `json:"id_token,omitempty"`
-	IDTokenEmail string    `json:"id_token_email,omitempty"`
-	AuthMethod   string    `json:"auth_method,omitempty"`
-	Unified      bool      `json:"unified,omitempty"`
+	IDToken        string          `json:"id_token,omitempty"`
+	IDTokenEmail   string          `json:"id_token_email,omitempty"`
+	AuthMethod     string          `json:"auth_method,omitempty"`
+	Unified        bool            `json:"unified,omitempty"`
+	RawSecret      json.RawMessage `json:"raw_secret,omitempty"`
+	KeyringAccount string          `json:"keyring_account,omitempty"`
 
 	// KeyringFallback 标记该对象是池空时由系统 Keyring 回落的内存伪账号，
 	// 而非磁盘文件。绝不持久化。

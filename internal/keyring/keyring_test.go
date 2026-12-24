@@ -708,6 +708,92 @@ func TestStoreSerializesSecretForAgyKeyring(t *testing.T) {
 	}
 }
 
+// agy 未来若往 StoredToken 新增未知字段（如 user_tier / writer_id / future_flag），
+// Current → Store 往返必须无损保留，不能因 Secret 结构体未定义该字段而被丢弃。
+func TestCurrentAndStorePreserveUnknownFieldsVerbatim(t *testing.T) {
+	const rawWithExtras = `{"token":{"access_token":"at","token_type":"Bearer","refresh_token":"rt","expiry":"2026-12-25T12:00:00Z","expires_in":3599},"auth_method":"consumer","id_token_email":"agy@example.com","unified":true,"user_tier":"pro","writer_id":"cli-1.6.1","future_flag":{"nested":true}}`
+	var writtenUser, writtenRaw string
+	stubKeyring(t,
+		func(service, user string) (string, error) {
+			if service == Service && user == UsernameUnified {
+				return rawWithExtras, nil
+			}
+			return "", kr.ErrNotFound
+		},
+		func(service, user, raw string) error {
+			writtenUser, writtenRaw = user, raw
+			return nil
+		})
+
+	sec, email, err := Current()
+	if err != nil {
+		t.Fatalf("Current: %v", err)
+	}
+	if email != "agy@example.com" {
+		t.Fatalf("email = %q", email)
+	}
+	if sec.SourceAccount != UsernameUnified {
+		t.Errorf("SourceAccount = %q, want %q", sec.SourceAccount, UsernameUnified)
+	}
+	if sec.RawJSON == "" {
+		t.Fatal("RawJSON 不应为空")
+	}
+
+	if err := Store(sec); err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+	if writtenUser != UsernameUnified {
+		t.Errorf("writtenUser = %q, want %q", writtenUser, UsernameUnified)
+	}
+	for _, want := range []string{`"user_tier":"pro"`, `"writer_id":"cli-1.6.1"`, `"future_flag":{"nested":true}`, `"expires_in":3599`} {
+		if !strings.Contains(writtenRaw, want) {
+			t.Errorf("写回丢失未知字段 %s，got: %s", want, writtenRaw)
+		}
+	}
+	if strings.Contains(writtenRaw, "\n") {
+		t.Errorf("写回 JSON 应保持紧凑单行，got: %q", writtenRaw)
+	}
+}
+
+// AGY_KEYRING_USER 允许在 agy 再次更改 keyring 账号名时由用户临时指定槽位。
+func TestCustomKeyringUserEnvOverride(t *testing.T) {
+	t.Setenv("AGY_KEYRING_USER", "antigravity-v2")
+	const raw = `{"token":{"access_token":"at2","refresh_token":"rt2"},"id_token_email":"v2@example.com"}`
+
+	var readUsers []string
+	var writtenUser, writtenRaw string
+	stubKeyring(t,
+		func(service, user string) (string, error) {
+			readUsers = append(readUsers, user)
+			if service == Service && user == "antigravity-v2" {
+				return raw, nil
+			}
+			return "", kr.ErrNotFound
+		},
+		func(service, user, val string) error {
+			writtenUser, writtenRaw = user, val
+			return nil
+		})
+
+	sec, email, err := Current()
+	if err != nil {
+		t.Fatalf("Current with AGY_KEYRING_USER: %v", err)
+	}
+	if email != "v2@example.com" || sec.SourceAccount != "antigravity-v2" {
+		t.Fatalf("got email=%q source=%q", email, sec.SourceAccount)
+	}
+	if len(readUsers) != 1 || readUsers[0] != "antigravity-v2" {
+		t.Errorf("指定 AGY_KEYRING_USER 时应只查该账号，实际查询: %v", readUsers)
+	}
+
+	if err := Store(sec); err != nil {
+		t.Fatalf("Store with AGY_KEYRING_USER: %v", err)
+	}
+	if writtenUser != "antigravity-v2" || writtenRaw != raw {
+		t.Errorf("written = (%q, %q), want (%q, %q)", writtenUser, writtenRaw, "antigravity-v2", raw)
+	}
+}
+
 // agy 1.5.5 自己写 keyring 时用的是它自己的 schema：不存 id_token，
 // 只存 id_token_email，token 里还多一个 expires_in。
 //

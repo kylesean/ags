@@ -103,7 +103,7 @@ The only remaining argument is about multi-account rotation itself; that is no l
 - Restart `agy` after every switch (it reads the Keyring once at startup and caches it); resume interactive sessions with `/resume`.
 - Expired tokens are written to the Keyring as-is: `agy` is the official client and refreshes them itself. If the refresh token is dead too, sign in again with `agy`, then `ags drop <name>` and `ags add <name>`.
 - Pool dir `0700`, credential files `0600`.
-- Without a desktop Secret Service, `ags` falls back to agy's local credential file.
+- Without a desktop Secret Service, `ags` falls back to agy's local credential file; if a future `agy` release renames its Keyring account again, set `AGY_KEYRING_USER` to override it temporarily.
 
 ## Development
 

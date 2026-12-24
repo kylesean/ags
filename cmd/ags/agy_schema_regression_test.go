@@ -22,9 +22,11 @@ func stubAgyKeyring(t *testing.T) {
 				RefreshToken: "rt-agy",
 				Expiry:       keyring.ExpiryTime{Time: time.Now().Add(50 * time.Minute)},
 			},
-			AuthMethod:   "consumer",
-			IDTokenEmail: "agy@example.com",
-			Unified:      true,
+			AuthMethod:    "consumer",
+			IDTokenEmail:  "agy@example.com",
+			Unified:       true,
+			RawJSON:       `{"token":{"access_token":"at-agy","token_type":"Bearer","refresh_token":"rt-agy","expires_in":3599},"auth_method":"consumer","id_token_email":"agy@example.com","unified":true,"user_tier":"pro"}`,
+			SourceAccount: keyring.UsernameUnified,
 		}, "agy@example.com", nil
 	}
 	t.Cleanup(func() { keyringCurrent = old })
@@ -59,5 +61,22 @@ func TestCmdAddAcceptsAgyCredential(t *testing.T) {
 	}
 	if a.IDTokenEmail != "agy@example.com" {
 		t.Errorf("IDTokenEmail = %q", a.IDTokenEmail)
+	}
+	if a.KeyringAccount != keyring.UsernameUnified {
+		t.Errorf("KeyringAccount = %q, want %q", a.KeyringAccount, keyring.UsernameUnified)
+	}
+	if len(a.RawSecret) == 0 {
+		t.Error("RawSecret 未保存")
+	}
+	// 切号时应把 RawSecret 与 KeyringAccount 完整传给 storeKeyring。
+	var got *keyring.Secret
+	oldStore := storeKeyring
+	t.Cleanup(func() { storeKeyring = oldStore })
+	storeKeyring = func(sec *keyring.Secret) error { got = sec; return nil }
+	if err := cmdUse([]string{"D"}); err != nil {
+		t.Fatalf("cmdUse(D): %v", err)
+	}
+	if got == nil || got.SourceAccount != keyring.UsernameUnified || got.RawJSON == "" {
+		t.Fatalf("cmdUse 未透传 RawJSON/SourceAccount: %+v", got)
 	}
 }
