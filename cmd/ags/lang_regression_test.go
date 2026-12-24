@@ -120,3 +120,34 @@ func TestUsageTextAllLanguagesWellFormed(t *testing.T) {
 		}
 	}
 }
+
+// `ags -- <agy args>` 必须剥掉开头的 `--`，否则 agy 会把 `--` 后面的 flag
+// 当成位置参数报错（如 `--dangerously-skip-permissions`）。
+func TestDispatchArgsStripsLeadingDoubleDash(t *testing.T) {
+	cases := []struct {
+		argv     []string
+		wantCmd  string
+		wantArgs []string
+	}{
+		{nil, "tui", nil},
+		{[]string{"list"}, "list", []string{}},
+		{[]string{"--help"}, "--help", []string{}},
+		{[]string{"--print", "hi"}, "tui", []string{"--print", "hi"}},
+		{[]string{"--", "--dangerously-skip-permissions"}, "tui", []string{"--dangerously-skip-permissions"}},
+		{[]string{"--", "usage"}, "tui", []string{"usage"}},
+		{[]string{"--"}, "tui", []string{}},
+	}
+	for _, c := range cases {
+		cmd, args := dispatchArgs(c.argv)
+		if cmd != c.wantCmd || len(args) != len(c.wantArgs) {
+			t.Errorf("dispatchArgs(%v) = (%q, %v), want (%q, %v)", c.argv, cmd, args, c.wantCmd, c.wantArgs)
+			continue
+		}
+		for i := range args {
+			if args[i] != c.wantArgs[i] {
+				t.Errorf("dispatchArgs(%v) = (%q, %v), want (%q, %v)", c.argv, cmd, args, c.wantCmd, c.wantArgs)
+				break
+			}
+		}
+	}
+}

@@ -27,17 +27,7 @@ func main() {
 	// 走进 TUI 分支，然后被当成未知 flag 透传给 agy（打出 agy 的帮助）。
 	argv := stripLangFlag(os.Args[1:])
 
-	cmd := "tui"
-	var args []string
-	if len(argv) >= 1 {
-		first := argv[0]
-		if strings.HasPrefix(first, "-") && first != "-h" && first != "--help" {
-			cmd = "tui"
-			args = argv
-		} else {
-			cmd, args = first, argv[1:]
-		}
-	}
+	cmd, args := dispatchArgs(argv)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -70,6 +60,26 @@ func main() {
 		}
 		fmt.Fprintf(os.Stderr, i18n.Tr("cli.error")+"\n", err.Error())
 		os.Exit(1)
+	}
+}
+
+// dispatchArgs 把摘掉 -lang 后的参数拆成「子命令 + 子命令参数」。
+//
+// - 裸调用进入选择器（tui）
+// - `--` 之后的参数全部透传给 agy，且剥掉前导 `--` 本身，避免 agy 把后续 flag 当位置参数
+// - 以 `-` 开头（非 -h/--help）的 flag 直接透传给 agy
+func dispatchArgs(argv []string) (cmd string, args []string) {
+	if len(argv) == 0 {
+		return "tui", nil
+	}
+	first := argv[0]
+	switch {
+	case first == "--":
+		return "tui", argv[1:]
+	case strings.HasPrefix(first, "-") && first != "-h" && first != "--help":
+		return "tui", argv
+	default:
+		return first, argv[1:]
 	}
 }
 
