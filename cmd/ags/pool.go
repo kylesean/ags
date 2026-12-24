@@ -54,7 +54,9 @@ func cmdAdd(args []string) error {
 		RefreshToken: sec.Token.RefreshToken,
 		Expiry:       sec.Token.Expiry.Time,
 		IDToken:      sec.IDToken,
+		IDTokenEmail: sec.IDTokenEmail,
 		AuthMethod:   sec.AuthMethod,
+		Unified:      sec.Unified,
 	}
 	if err := pool.Save(a); err != nil {
 		return err

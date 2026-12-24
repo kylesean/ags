@@ -244,9 +244,49 @@ func TestFallbackPathHonorsEnvAndHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home) // Windows 的 os.UserHomeDir 读 USERPROFILE
-	want := filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	want := filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified")
 	if got := fallbackPath(); got != want {
 		t.Errorf("fallbackPath = %q, want %q", got, want)
+	}
+	paths := fallbackPaths()
+	if len(paths) != 2 || paths[0] != want {
+		t.Errorf("fallbackPaths = %v, want unified then legacy", paths)
+	}
+	if legacy := filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"); paths[1] != legacy {
+		t.Errorf("legacy fallback = %q, want %q", paths[1], legacy)
+	}
+}
+
+func TestWriteFallbackPathSelectsByFormatAndExistingFile(t *testing.T) {
+	t.Setenv("AGY_TOKEN_FILE", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	base := filepath.Join(home, ".gemini", "antigravity-cli")
+	unified := filepath.Join(base, unifiedTokenFile)
+	legacy := filepath.Join(base, legacyTokenFile)
+
+	if got := writeFallbackPath(true); got != unified {
+		t.Errorf("unified write path = %q, want %q", got, unified)
+	}
+	if got := writeFallbackPath(false); got != legacy {
+		t.Errorf("legacy write path = %q, want %q", got, legacy)
+	}
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := writeFallbackPath(false); got != legacy {
+		t.Errorf("existing legacy write path = %q, want %q", got, legacy)
+	}
+	if got := writeFallbackPath(true); got != unified {
+		t.Errorf("unified must not write to legacy file: got %q", got)
+	}
+	t.Setenv("AGY_TOKEN_FILE", "/custom/token")
+	if got := writeFallbackPath(true); got != "/custom/token" {
+		t.Errorf("AGY_TOKEN_FILE override = %q", got)
 	}
 }
 
@@ -416,6 +456,95 @@ func TestServiceConstantsDocumentsTheContract(t *testing.T) {
 	}
 	if Username != "antigravity" {
 		t.Errorf("Username = %q, 想要 antigravity", Username)
+	}
+	if UsernameUnified != "antigravity-unified" {
+		t.Errorf("UsernameUnified = %q, 想要 antigravity-unified", UsernameUnified)
+	}
+}
+
+// agy 1.6+ 把凭据存到 antigravity-unified（go-keyring 会在 macOS 上透明编解码）。
+func TestRawReadsUnifiedKeyringAccount(t *testing.T) {
+	secret := `{"token":{"access_token":"at","refresh_token":"rt"},"auth_method":"consumer","unified":true,"id_token_email":"agy@example.com"}`
+	stubKeyring(t, func(service, user string) (string, error) {
+		if service == Service && user == UsernameUnified {
+			return secret, nil
+		}
+		return "", kr.ErrNotFound
+	}, nil)
+
+	got, err := Raw()
+	if err != nil {
+		t.Fatalf("Raw: %v", err)
+	}
+	if got != secret {
+		t.Errorf("Raw = %q, want JSON", got)
+	}
+	sec, err := Parse(got)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if !sec.Unified || sec.IDTokenEmail != "agy@example.com" {
+		t.Errorf("Unified=%v IDTokenEmail=%q", sec.Unified, sec.IDTokenEmail)
+	}
+	if email, err := sec.Email(); err != nil || email != "agy@example.com" {
+		t.Errorf("Email = %q, %v", email, err)
+	}
+}
+
+// 旧版 agy 仍写 antigravity 明文条目；unified 不存在时应回落读取它。
+func TestRawFallsBackToLegacyKeyringAccount(t *testing.T) {
+	const legacy = `{"token":{"access_token":"old","refresh_token":"rt"},"id_token_email":"old@example.com"}`
+	stubKeyring(t, func(service, user string) (string, error) {
+		if service == Service && user == Username {
+			return legacy, nil
+		}
+		return "", kr.ErrNotFound
+	}, nil)
+
+	got, err := Raw()
+	if err != nil {
+		t.Fatalf("Raw: %v", err)
+	}
+	if got != legacy {
+		t.Errorf("Raw = %q, want %q", got, legacy)
+	}
+}
+
+func TestStoreUnifiedUsesUnifiedAccount(t *testing.T) {
+	oldSet := setSecret
+	t.Cleanup(func() { setSecret = oldSet })
+	var gotService, gotUser, gotRaw string
+	setSecret = func(service, user, raw string) error {
+		gotService, gotUser, gotRaw = service, user, raw
+		return nil
+	}
+
+	sec := &Secret{
+		Token:        Token{AccessToken: "at", RefreshToken: "rt", TokenType: "Bearer"},
+		AuthMethod:   "consumer",
+		IDTokenEmail: "agy@example.com",
+		Unified:      true,
+	}
+	if err := Store(sec); err != nil {
+		t.Fatalf("Store: %v", err)
+	}
+	if gotService != Service || gotUser != UsernameUnified {
+		t.Fatalf("keyring location = %q/%q, want %q/%q", gotService, gotUser, Service, UsernameUnified)
+	}
+	// 传给 go-keyring 的必须是明文 JSON：库自己会在 macOS 上做 base64 编码，
+	// 这里再编码一次会导致双重编码、agy 读不出来。
+	if strings.HasPrefix(gotRaw, "go-keyring-base64:") {
+		t.Fatalf("不应手动编码，传给 go-keyring 的值带了前缀: %q", gotRaw)
+	}
+	if strings.Contains(gotRaw, `"id_token":`) {
+		t.Fatalf("空的 id_token 不应写入 JSON: %s", gotRaw)
+	}
+	got, err := Parse(gotRaw)
+	if err != nil {
+		t.Fatalf("stored JSON invalid: %v\n%s", err, gotRaw)
+	}
+	if !got.Unified || got.IDTokenEmail != "agy@example.com" {
+		t.Errorf("roundtrip lost fields: %+v", got)
 	}
 }
 

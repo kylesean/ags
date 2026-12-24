@@ -24,6 +24,7 @@ func stubAgyKeyring(t *testing.T) {
 			},
 			AuthMethod:   "consumer",
 			IDTokenEmail: "agy@example.com",
+			Unified:      true,
 		}, "agy@example.com", nil
 	}
 	t.Cleanup(func() { keyringCurrent = old })
@@ -52,5 +53,11 @@ func TestCmdAddAcceptsAgyCredential(t *testing.T) {
 	}
 	if a.IDToken != "" {
 		t.Errorf("IDToken = %q，本就没有", a.IDToken)
+	}
+	if !a.Unified {
+		t.Error("Unified 标记丢失")
+	}
+	if a.IDTokenEmail != "agy@example.com" {
+		t.Errorf("IDTokenEmail = %q", a.IDTokenEmail)
 	}
 }

@@ -20,8 +20,16 @@ import (
 
 // Secret Service 中唯一条目的定位键。agy 升级可能改动，改这里即可。
 const (
-	Service  = "gemini"
+	Service = "gemini"
+
+	// Username 是旧版 agy 使用的 keyring 账号名（明文 JSON）。
 	Username = "antigravity"
+
+	// UsernameUnified 是 agy 1.6+ 统一认证使用的 keyring 账号名。
+	UsernameUnified = "antigravity-unified"
+
+	unifiedTokenFile = "antigravity-oauth-token-unified"
+	legacyTokenFile  = "antigravity-oauth-token"
 )
 
 // setSecret 可注入，测试不得写真实系统 Keyring。
@@ -35,22 +43,71 @@ var getSecret = kr.Get
 // 后端不可达（Termux / 无头服务器无 DBus Secret Service）。
 // 只有后端不可达时才允许降级到本地 token 文件。
 func keyringReachable() bool {
-	_, err := getSecret(Service, Username)
+	_, err := getSecret(Service, UsernameUnified)
 	return err == nil || errors.Is(err, kr.ErrNotFound)
 }
 
-// fallbackPath 返回 agy 在无 Secret Service 环境下的本地凭据文件路径。
+// fallbackPaths 返回 agy 在无 Secret Service 环境下的本地凭据文件路径。
 // agy 自身在没有 DBus Secret Service 时会退化为读写该文件（Termux / 无头服务器）。
+// 新版本优先使用 unified 文件，旧版本使用 legacy 文件。
 // AGY_TOKEN_FILE 可覆盖，便于测试隔离或自定义存放。
-func fallbackPath() string {
+func fallbackPaths() []string {
 	if p := os.Getenv("AGY_TOKEN_FILE"); p != "" {
-		return p
+		return []string{p}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
+		return nil
+	}
+	base := filepath.Join(home, ".gemini", "antigravity-cli")
+	return []string{
+		filepath.Join(base, unifiedTokenFile),
+		filepath.Join(base, legacyTokenFile),
+	}
+}
+
+// fallbackPath 返回首选降级文件路径。
+func fallbackPath() string {
+	paths := fallbackPaths()
+	if len(paths) == 0 {
 		return ""
 	}
-	return filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	return paths[0]
+}
+
+// readFallback 按优先级读取本地降级凭据文件。
+func readFallback() (string, bool) {
+	for _, p := range fallbackPaths() {
+		data, err := os.ReadFile(p)
+		if err != nil || strings.TrimSpace(string(data)) == "" {
+			continue
+		}
+		return strings.TrimSpace(string(data)), true
+	}
+	return "", false
+}
+
+// writeFallbackPath 选择降级写入路径：优先已有的 agy 文件；都没有时按凭据格式选。
+func writeFallbackPath(unified bool) string {
+	if p := os.Getenv("AGY_TOKEN_FILE"); p != "" {
+		return p
+	}
+	paths := fallbackPaths()
+	if len(paths) == 0 {
+		return ""
+	}
+	if unified {
+		return paths[0]
+	}
+	for _, p := range paths {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	if len(paths) > 1 {
+		return paths[1]
+	}
+	return paths[0]
 }
 
 // writeFallback 原子性不足但足以满足「agy 启动时读取」的场景：
@@ -76,14 +133,18 @@ func Store(sec *Secret) error {
 	if err != nil {
 		return i18n.Errorf("keyring.marshalFail", err)
 	}
-	if err := setSecret(Service, Username, string(raw)); err == nil {
+	user := Username
+	if sec.Unified {
+		user = UsernameUnified
+	}
+	if err := setSecret(Service, user, string(raw)); err == nil {
 		return nil
 	} else if keyringReachable() {
 		// 后端可达却写失败：不降级——否则 agy 仍读 keyring，切换会静默失效。
 		return i18n.Errorf("keyring.writeFail", err)
 	}
 	// 后端不可达：降级写 agy 本地 token 文件。
-	if fb := fallbackPath(); fb != "" {
+	if fb := writeFallbackPath(sec.Unified); fb != "" {
 		if werr := writeFallback(fb, raw); werr == nil {
 			return nil
 		}
@@ -146,10 +207,13 @@ type Token struct {
 type Secret struct {
 	Token      Token  `json:"token"`
 	AuthMethod string `json:"auth_method"`
-	IDToken    string `json:"id_token"`
+	IDToken    string `json:"id_token,omitempty"`
 
 	// IDTokenEmail 是 agy schema 里的邮箱字段（对应 ags 的 id_token.email）。
-	IDTokenEmail string `json:"id_token_email"`
+	IDTokenEmail string `json:"id_token_email,omitempty"`
+
+	// Unified 标记 agy 1.6+ 统一认证凭据；写回时需走 unified 账号与编码。
+	Unified bool `json:"unified,omitempty"`
 }
 
 // Claims 是 id_token JWT payload 的最小可解子集。
@@ -177,23 +241,31 @@ func (c Claims) Audience() string {
 // Raw 取出原始凭据 JSON：优先 Secret Service；仅当后端不可达时回落
 // agy 本地 token 文件。后端可达但无条目/条目为空一律如实报错，不回落到文件。
 func Raw() (string, error) {
-	s, err := getSecret(Service, Username)
+	s, err := getSecret(Service, UsernameUnified)
 	if err == nil {
 		if strings.TrimSpace(s) == "" {
 			return "", i18n.Errorf("keyring.emptyEntry")
 		}
 		return s, nil
 	}
-	if !errors.Is(err, kr.ErrNotFound) {
-		// 后端不可达：降级读 agy 本地 token 文件。
-		if fb := fallbackPath(); fb != "" {
-			if data, rerr := os.ReadFile(fb); rerr == nil && strings.TrimSpace(string(data)) != "" {
-				return string(data), nil
+	if errors.Is(err, kr.ErrNotFound) {
+		// 兼容旧版 agy：unified 条目不存在时再查 legacy 账号。
+		s, err = getSecret(Service, Username)
+		if err == nil {
+			if strings.TrimSpace(s) == "" {
+				return "", i18n.Errorf("keyring.emptyEntry")
 			}
+			return s, nil
 		}
-		return "", i18n.Errorf("keyring.readFail", err)
+		if errors.Is(err, kr.ErrNotFound) {
+			return "", i18n.Errorf("keyring.noEntry", Service, UsernameUnified)
+		}
 	}
-	return "", i18n.Errorf("keyring.noEntry", Service, Username)
+	// 后端不可达：降级读 agy 本地 token 文件。
+	if raw, ok := readFallback(); ok {
+		return raw, nil
+	}
+	return "", i18n.Errorf("keyring.readFail", err)
 }
 
 // Parse 解析凭据 JSON。

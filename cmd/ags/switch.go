@@ -27,8 +27,10 @@ func secretFromAccount(a *pool.Account) *keyring.Secret {
 			RefreshToken: a.RefreshToken,
 			Expiry:       keyring.ExpiryTime{Time: a.Expiry},
 		},
-		AuthMethod: a.AuthMethod,
-		IDToken:    a.IDToken,
+		AuthMethod:   a.AuthMethod,
+		IDToken:      a.IDToken,
+		IDTokenEmail: a.IDTokenEmail,
+		Unified:      a.Unified,
 	}
 }
 

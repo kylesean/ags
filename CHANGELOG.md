@@ -3,6 +3,18 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Fixed
+- **兼容 agy 1.6.1 的 keyring 凭据**：agy 1.6.1 把凭据改存到
+  `service=gemini / username=antigravity-unified`，并新增 `unified` 字段。
+  此前 `ags add` 会报 keyring 中没有 `username=antigravity` 条目。
+  现在读取优先查 `antigravity-unified`，找不到时回落旧的
+  `antigravity` 明文条目；写回按凭据的 `unified` 标记选择账号与编码，并在
+  池中保留 `id_token_email` 与 `unified`，避免切号后丢字段。降级文件路径
+  同时兼容 `antigravity-oauth-token-unified` 与旧的
+  `antigravity-oauth-token`。
+
 ## [v0.10.1] - 2026-12-16
 
 ### Removed

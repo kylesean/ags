@@ -32,7 +32,13 @@ func stubStore(t *testing.T) (*keyring.Secret, *bool) {
 // 切号写 Keyring 是唯一职责：凭据原样搬过去。
 func TestUseWritesKeyring(t *testing.T) {
 	t.Setenv("AGS_DATA_DIR", t.TempDir())
-	seedUseAccount(t, "B")
+	a := &pool.Account{
+		Name: "B", Email: "b@x", AccessToken: "AT", RefreshToken: "rt",
+		Expiry: time.Now().Add(time.Hour), IDTokenEmail: "b@x", Unified: true,
+	}
+	if err := pool.Save(a); err != nil {
+		t.Fatal(err)
+	}
 
 	var got *keyring.Secret
 	old := storeKeyring
@@ -44,6 +50,9 @@ func TestUseWritesKeyring(t *testing.T) {
 	}
 	if got == nil || got.Token.AccessToken != "AT" {
 		t.Fatalf("未写入 keyring: %+v", got)
+	}
+	if !got.Unified || got.IDTokenEmail != "b@x" {
+		t.Errorf("切号丢失 unified/id_token_email: %+v", got)
 	}
 }
 
