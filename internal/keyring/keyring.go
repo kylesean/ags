@@ -22,7 +22,7 @@ import (
 const (
 	Service = "gemini"
 
-	// Username 是旧版 agy 使用的 keyring 账号名（明文 JSON）。
+	// Username 是旧版 agy 使用的 keyring 账号名。
 	Username = "antigravity"
 
 	// UsernameUnified 是 agy 1.6+ 统一认证使用的 keyring 账号名。
@@ -87,7 +87,7 @@ func readFallback() (string, bool) {
 	return "", false
 }
 
-// writeFallbackPath 选择降级写入路径：优先已有的 agy 文件；都没有时按凭据格式选。
+// writeFallbackPath 按凭据格式选择降级写入路径，与 Keyring 槽位策略保持一致。
 func writeFallbackPath(unified bool) string {
 	if p := os.Getenv("AGY_TOKEN_FILE"); p != "" {
 		return p
@@ -96,18 +96,24 @@ func writeFallbackPath(unified bool) string {
 	if len(paths) == 0 {
 		return ""
 	}
-	if unified {
+	if unified || len(paths) == 1 {
 		return paths[0]
 	}
-	for _, p := range paths {
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
+	return paths[1]
+}
+
+// unifiedFallbackExists 报告降级目录下是否已存在非空的 unified 凭据文件。
+// 当用户显式通过 AGY_TOKEN_FILE 指定单文件时返回 false（由单文件模式自己托管）。
+func unifiedFallbackExists() bool {
+	if os.Getenv("AGY_TOKEN_FILE") != "" {
+		return false
 	}
-	if len(paths) > 1 {
-		return paths[1]
+	paths := fallbackPaths()
+	if len(paths) == 0 {
+		return false
 	}
-	return paths[0]
+	data, err := os.ReadFile(paths[0])
+	return err == nil && strings.TrimSpace(string(data)) != ""
 }
 
 // writeFallback 原子性不足但足以满足「agy 启动时读取」的场景：
@@ -136,6 +142,10 @@ func Store(sec *Secret) error {
 	user := Username
 	if sec.Unified {
 		user = UsernameUnified
+	} else if s, gerr := getSecret(Service, UsernameUnified); gerr == nil && strings.TrimSpace(s) != "" {
+		// agy 1.6+ 优先读取 antigravity-unified；若该槽位已存在却把旧凭据写进
+		// antigravity，切号会被新槽位遮蔽导致静默失效。
+		return i18n.Errorf("keyring.unifiedShadowed", UsernameUnified)
 	}
 	if err := setSecret(Service, user, string(raw)); err == nil {
 		return nil
@@ -144,6 +154,9 @@ func Store(sec *Secret) error {
 		return i18n.Errorf("keyring.writeFail", err)
 	}
 	// 后端不可达：降级写 agy 本地 token 文件。
+	if !sec.Unified && unifiedFallbackExists() {
+		return i18n.Errorf("keyring.unifiedShadowed", unifiedTokenFile)
+	}
 	if fb := writeFallbackPath(sec.Unified); fb != "" {
 		if werr := writeFallback(fb, raw); werr == nil {
 			return nil
@@ -212,7 +225,7 @@ type Secret struct {
 	// IDTokenEmail 是 agy schema 里的邮箱字段（对应 ags 的 id_token.email）。
 	IDTokenEmail string `json:"id_token_email,omitempty"`
 
-	// Unified 标记 agy 1.6+ 统一认证凭据；写回时需走 unified 账号与编码。
+	// Unified 标记 agy 1.6+ 统一认证凭据；写回时需写入 antigravity-unified 槽位。
 	Unified bool `json:"unified,omitempty"`
 }
 

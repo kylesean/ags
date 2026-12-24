@@ -194,7 +194,9 @@ func TestStoreDoesNotFallBackWhenBackendReachable(t *testing.T) {
 func TestStorePrefersKeyringOverTokenFile(t *testing.T) {
 	p := tempTokenFile(t)
 	called := false
-	stubKeyring(t, nil, func(string, string, string) error { called = true; return nil })
+	stubKeyring(t,
+		func(string, string) (string, error) { return "", kr.ErrNotFound },
+		func(string, string, string) error { called = true; return nil })
 
 	if err := Store(&Secret{Token: Token{AccessToken: "at"}}); err != nil {
 		t.Fatal(err)
@@ -284,9 +286,68 @@ func TestWriteFallbackPathSelectsByFormatAndExistingFile(t *testing.T) {
 	if got := writeFallbackPath(true); got != unified {
 		t.Errorf("unified must not write to legacy file: got %q", got)
 	}
+	// unified 文件已存在时，legacy 写入也不得误覆盖 unified 文件。
+	if err := os.WriteFile(unified, []byte(`{"unified":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := writeFallbackPath(false); got != legacy {
+		t.Errorf("legacy must not overwrite unified file: got %q, want %q", got, legacy)
+	}
 	t.Setenv("AGY_TOKEN_FILE", "/custom/token")
 	if got := writeFallbackPath(true); got != "/custom/token" {
 		t.Errorf("AGY_TOKEN_FILE override = %q", got)
+	}
+}
+
+func TestReadFallbackPrefersUnifiedAndFallsBackToLegacy(t *testing.T) {
+	t.Setenv("AGY_TOKEN_FILE", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	base := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unified := filepath.Join(base, unifiedTokenFile)
+	legacy := filepath.Join(base, legacyTokenFile)
+
+	stubKeyring(t, func(string, string) (string, error) { return "", errors.New("dbus 不可达") }, nil)
+
+	const legacyRaw = `{"token":{"access_token":"old","refresh_token":"rt"}}`
+	if err := os.WriteFile(legacy, []byte(legacyRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Raw()
+	if err != nil {
+		t.Fatalf("Raw(legacy only): %v", err)
+	}
+	if got != legacyRaw {
+		t.Errorf("Raw(legacy only) = %q, want %q", got, legacyRaw)
+	}
+
+	// unified 文件为空白时应继续回落 legacy。
+	if err := os.WriteFile(unified, []byte("   \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Raw()
+	if err != nil {
+		t.Fatalf("Raw(blank unified): %v", err)
+	}
+	if got != legacyRaw {
+		t.Errorf("Raw(blank unified) = %q, want %q", got, legacyRaw)
+	}
+
+	// 两者均非空时优先 unified。
+	const unifiedRaw = `{"token":{"access_token":"new","refresh_token":"rt"},"unified":true}`
+	if err := os.WriteFile(unified, []byte(unifiedRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = Raw()
+	if err != nil {
+		t.Fatalf("Raw(both): %v", err)
+	}
+	if got != unifiedRaw {
+		t.Errorf("Raw(both) = %q, want %q", got, unifiedRaw)
 	}
 }
 
@@ -548,14 +609,82 @@ func TestStoreUnifiedUsesUnifiedAccount(t *testing.T) {
 	}
 }
 
-func TestStoreSerializesSecretForAgyKeyring(t *testing.T) {
-	oldSet := setSecret
-	t.Cleanup(func() { setSecret = oldSet })
-	var gotService, gotUser, gotRaw string
-	setSecret = func(service, user, raw string) error {
-		gotService, gotUser, gotRaw = service, user, raw
-		return nil
+func TestStoreLegacyRefusesWhenUnifiedKeyringExists(t *testing.T) {
+	called := false
+	stubKeyring(t,
+		func(service, user string) (string, error) {
+			if service == Service && user == UsernameUnified {
+				return `{"token":{"access_token":"u","refresh_token":"rt"},"unified":true}`, nil
+			}
+			return "", kr.ErrNotFound
+		},
+		func(string, string, string) error {
+			called = true
+			return nil
+		})
+
+	err := Store(&Secret{
+		Token: Token{AccessToken: "old", RefreshToken: "rt"},
+	})
+	if err == nil {
+		t.Fatal("存在 antigravity-unified 时写入旧格式应报错，避免切号被新槽位遮蔽")
 	}
+	if !strings.Contains(err.Error(), UsernameUnified) {
+		t.Errorf("错误信息应提及 %s，got: %v", UsernameUnified, err)
+	}
+	if called {
+		t.Error("被 unified 槽位遮蔽时不应继续写入旧槽位")
+	}
+}
+
+func TestStoreLegacyFallbackRefusesWhenUnifiedFileExists(t *testing.T) {
+	t.Setenv("AGY_TOKEN_FILE", "")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	base := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unified := filepath.Join(base, unifiedTokenFile)
+	legacy := filepath.Join(base, legacyTokenFile)
+	const unifiedRaw = `{"token":{"access_token":"u","refresh_token":"rt"},"unified":true}`
+	if err := os.WriteFile(unified, []byte(unifiedRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	unavailable := errors.New("dbus 不可达")
+	stubKeyring(t,
+		func(string, string) (string, error) { return "", unavailable },
+		func(string, string, string) error { return unavailable })
+
+	err := Store(&Secret{
+		Token: Token{AccessToken: "old", RefreshToken: "rt"},
+	})
+	if err == nil {
+		t.Fatal("降级模式下 unified 文件已存在时写入旧格式应报错")
+	}
+	if !strings.Contains(err.Error(), unifiedTokenFile) {
+		t.Errorf("错误信息应提及 %s，got: %v", unifiedTokenFile, err)
+	}
+	// unified 文件不得被覆盖，legacy 文件也不得被创建。
+	gotUnified, rerr := os.ReadFile(unified)
+	if rerr != nil || string(gotUnified) != unifiedRaw {
+		t.Errorf("unified 文件被意外改动: %q, err=%v", string(gotUnified), rerr)
+	}
+	if _, statErr := os.Stat(legacy); !os.IsNotExist(statErr) {
+		t.Errorf("不应创建被遮蔽的 legacy 文件, statErr=%v", statErr)
+	}
+}
+
+func TestStoreSerializesSecretForAgyKeyring(t *testing.T) {
+	var gotService, gotUser, gotRaw string
+	stubKeyring(t,
+		func(string, string) (string, error) { return "", kr.ErrNotFound },
+		func(service, user, raw string) error {
+			gotService, gotUser, gotRaw = service, user, raw
+			return nil
+		})
 
 	sec := &Secret{
 		Token: Token{

@@ -20,6 +20,10 @@ func secretFromAccount(a *pool.Account) *keyring.Secret {
 	if a == nil {
 		return nil
 	}
+	idTokenEmail := a.IDTokenEmail
+	if a.IDToken == "" && idTokenEmail == "" {
+		idTokenEmail = a.Email
+	}
 	return &keyring.Secret{
 		Token: keyring.Token{
 			AccessToken:  a.AccessToken,
@@ -29,7 +33,7 @@ func secretFromAccount(a *pool.Account) *keyring.Secret {
 		},
 		AuthMethod:   a.AuthMethod,
 		IDToken:      a.IDToken,
-		IDTokenEmail: a.IDTokenEmail,
+		IDTokenEmail: idTokenEmail,
 		Unified:      a.Unified,
 	}
 }

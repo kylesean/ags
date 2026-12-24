@@ -121,6 +121,7 @@ var jaCatalog = map[string]string{
 	"keyring.nilSecret":       "認証情報が nil です",
 	"keyring.marshalFail":     "認証情報のシリアライズに失敗しました: %v",
 	"keyring.writeFail":       "keyring への書き込みに失敗しました: %v",
+	"keyring.unifiedShadowed": "現在の環境は新しい統一資格情報（%s）を使用しており、旧形式のアカウントを書き込んでも覆い隠されます。新しい agy で再ログインし、ags drop <name> と ags add <name> でプールを更新してください",
 	"keyring.emptyEntry":      "keyring のエントリが空です",
 	"keyring.tokensEmpty":     "認証情報の access_token と refresh_token が両方空です",
 	"keyring.noIDToken":       "認証情報に id_token がありません（agy が独自形式で書き込むと含まれません）",

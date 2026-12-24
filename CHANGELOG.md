@@ -9,9 +9,11 @@
 - **兼容 agy 1.6.1 的 keyring 凭据**：agy 1.6.1 把凭据改存到
   `service=gemini / username=antigravity-unified`，并新增 `unified` 字段。
   此前 `ags add` 会报 keyring 中没有 `username=antigravity` 条目。
-  现在读取优先查 `antigravity-unified`，找不到时回落旧的
-  `antigravity` 明文条目；写回按凭据的 `unified` 标记选择账号与编码，并在
-  池中保留 `id_token_email` 与 `unified`，避免切号后丢字段。降级文件路径
+  现在读取优先查 `antigravity-unified`，找不到时回落旧的 `antigravity`
+  条目；写回按凭据的 `unified` 标记选择对应槽位，并在池中保留
+  `id_token_email` 与 `unified`（同时兼容旧池账号切号时回填
+  `id_token_email`），避免切号后丢字段；当环境已存在 `antigravity-unified`
+  而尝试切回旧格式账号时会明确报错提示重新入池，避免静默失效。降级文件路径
   同时兼容 `antigravity-oauth-token-unified` 与旧的
   `antigravity-oauth-token`。
 

@@ -121,6 +121,7 @@ Run "<command> -h" for per-command flags.
 	"keyring.nilSecret":       "credential is nil",
 	"keyring.marshalFail":     "failed to serialize credential: %v",
 	"keyring.writeFail":       "failed to write keyring: %v",
+	"keyring.unifiedShadowed": "current environment already uses the new unified credential (%s), which would shadow this legacy account; sign in with the new agy, then run ags drop <name> and ags add <name> to refresh it",
 	"keyring.emptyEntry":      "keyring entry is empty",
 	"keyring.tokensEmpty":     "credential has neither access_token nor refresh_token",
 	"keyring.noIDToken":       "credential has no id_token (agy writes its own format without one)",

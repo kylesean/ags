@@ -26,7 +26,7 @@ go install github.com/kylesean/ags/cmd/ags@latest
 # Prebuilt archives: grab the one for your OS/arch from GitHub Releases (Windows: zip)
 ```
 
-**Termux (Android)**: the installer detects Termux. Without a desktop Secret Service, `ags` falls back to agy's local credential file `~/.gemini/antigravity-cli/antigravity-oauth-token` (override with `AGY_TOKEN_FILE`).
+**Termux (Android)**: the installer detects Termux. Without a desktop Secret Service, `ags` falls back to agy's local credential file `~/.gemini/antigravity-cli/antigravity-oauth-token-unified` (also compatible with legacy `antigravity-oauth-token`; override with `AGY_TOKEN_FILE`).
 
 ## Languages
 

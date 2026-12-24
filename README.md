@@ -26,7 +26,7 @@ go install github.com/kylesean/ags/cmd/ags@latest
 # 预编译包：GitHub Releases 按系统架构下载解压到 PATH（Windows 用 zip）
 ```
 
-**Termux（Android）**：安装脚本会自动识别 Termux。没有桌面 Secret Service 时，`ags` 自动降级读写 agy 的本地凭据文件 `~/.gemini/antigravity-cli/antigravity-oauth-token`（可用 `AGY_TOKEN_FILE` 覆盖）。
+**Termux（Android）**：安装脚本会自动识别 Termux。没有桌面 Secret Service 时，`ags` 自动降级读写 agy 的本地凭据文件 `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`（兼容旧版 `antigravity-oauth-token`，可用 `AGY_TOKEN_FILE` 覆盖）。
 
 ## 多语言
 

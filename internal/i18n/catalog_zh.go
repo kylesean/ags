@@ -120,6 +120,7 @@ var zhCatalog = map[string]string{
 	"keyring.nilSecret":       "凭据为 nil",
 	"keyring.marshalFail":     "序列化凭据失败: %v",
 	"keyring.writeFail":       "写入 keyring 失败: %v",
+	"keyring.unifiedShadowed": "当前环境已使用新版统一凭据（%s），旧格式账号写入后会被遮蔽；请先用新版 agy 登录该账号，再执行 ags drop <name> 和 ags add <name> 重新入池",
 	"keyring.emptyEntry":      "keyring 条目内容为空",
 	"keyring.tokensEmpty":     "凭据里 access_token 与 refresh_token 均为空",
 	"keyring.noIDToken":       "凭据缺少 id_token（agy 自己登录时写的格式没有它）",
